@@ -2,11 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#080a12">
 <title>Color Cascade</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="styles.css">
+<!-- YouTube Playables SDK. Must be loaded before any game code. -->
+<script src="https://www.youtube.com/game_api/v1"></script>
 </head>
 <body>
 <div id="app">
@@ -33,50 +36,69 @@
     </div>
   </header>
 
+  <div id="supply">
+    <span class="supply-label">Tiles</span>
+    <span class="supply-value" id="supplyValue">132</span>
+    <div class="supply-track" role="progressbar" aria-label="Tiles left in the run" aria-valuemin="0" aria-valuemax="132" aria-valuenow="132" id="supplyTrack">
+      <span class="supply-fill" id="supplyFill"></span>
+    </div>
+    <span class="mult" id="multChip" aria-label="Size multiplier">&#215;1</span>
+  </div>
+
   <main id="stage">
     <div id="hint">Tap a group of 3 or more to clear it</div>
     <div id="boardWrap">
-      <canvas id="board" role="application" aria-label="Color Cascade board"></canvas>
+      <canvas id="board" role="application" tabindex="0" aria-rowcount="6" aria-colcount="6" aria-label="Color Cascade board. Use the arrow keys to choose a tile, then Enter or Space to clear its group.">Your browser cannot draw the Color Cascade board. Use a current version of Chrome, Firefox, Edge or Safari.</canvas>
     </div>
   </main>
 
-  <button id="muteBtn" class="mute" type="button" aria-label="Mute sound">
-    <svg class="ico on" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path d="M4 9.5h3.2L12 5.6v12.8L7.2 14.5H4z" />
-      <path d="M15.6 9.2a4 4 0 0 1 0 5.6" />
-      <path d="M18.2 6.6a7.6 7.6 0 0 1 0 10.8" />
-    </svg>
-    <svg class="ico off" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path d="M4 9.5h3.2L12 5.6v12.8L7.2 14.5H4z" />
-      <path d="M16 9.6l5 4.8M21 9.6l-5 4.8" />
-    </svg>
-  </button>
+  <p id="live" class="sr-only" aria-live="polite"></p>
 
-  <div id="overlayPause" class="overlay" hidden>
-    <div class="card small">
-      <h2>Paused</h2>
+  <div id="overlayPause" class="overlay" data-reason="user" hidden>
+    <div class="card small" role="dialog" aria-modal="true" aria-labelledby="pauseTitle">
+      <h2 id="pauseTitle">Paused</h2>
+      <p id="pauseNote" class="note">Take your time. Your board is safe.</p>
       <button id="resumeBtn" class="btn primary" type="button">Resume</button>
     </div>
   </div>
 
   <div id="overlayOver" class="overlay" hidden>
-    <div class="card">
+    <div class="card" role="dialog" aria-modal="true" aria-labelledby="overTitle">
       <div class="badge" id="newBestBadge" hidden>New best</div>
-      <h2 id="overTitle">No moves left</h2>
+      <h2 id="overTitle">Out of tiles</h2>
       <div class="finalBlock">
         <span class="finalValue" id="finalScore">0</span>
         <span class="finalLabel">Score</span>
       </div>
       <div class="bestRow">
-        <span class="bestLabel">Best</span>
+        <span class="bestLabel" id="bestLabel">Best</span>
         <span class="bestValue" id="finalBest">0</span>
+      </div>
+      <dl class="stats">
+        <div class="stat-row"><dt>Biggest group</dt><dd id="statBiggest">0</dd></div>
+        <div class="stat-row"><dt>Longest chain</dt><dd id="statChain">&#215;1</dd></div>
+        <div class="stat-row"><dt>Tiles cleared</dt><dd id="statTiles">0</dd></div>
+      </dl>
+      <div class="rank">
+        <span class="rank-name" id="rankName">Warming up</span>
+        <span class="rank-next" id="rankNext"></span>
       </div>
       <button id="againBtn" class="btn primary" type="button">Play again</button>
     </div>
   </div>
 
 </div>
+
+<div id="boot" class="boot">
+  <div class="boot-inner">
+    <div class="boot-title">Color Cascade</div>
+    <div class="boot-bar"><span></span></div>
+    <p class="boot-note">Loading</p>
+  </div>
+</div>
+
 <script src="js/audio.js"></script>
+<script src="js/playables.js"></script>
 <script src="js/game.js"></script>
 </body>
 </html>
