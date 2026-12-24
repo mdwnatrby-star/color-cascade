@@ -182,6 +182,8 @@
   };
 
   var sprites = [];
+  var glows = [];
+  var glowFull = 0;
   var boardSprite = null;
   var backdropSprite = null;
 
@@ -336,6 +338,30 @@
       drawGlyph(g, col.glyph, pad + size * 0.5, pad + size * 0.5, size * 0.42);
 
       sprites.push(cv);
+    }
+
+    /* Selection halo, baked once per resize. It used to be a per-frame
+       ctx.shadowBlur on every selected tile, which cost 8-17 ms a frame on a
+       throttled mid-range phone; one blit is a fraction of that. */
+    glows = [];
+    var gp = size * 0.26;
+    glowFull = size + gp * 2;
+    for (var j = 0; j < PALETTE.length; j++) {
+      var gc = document.createElement('canvas');
+      gc.width = Math.max(1, Math.ceil(glowFull * dpr));
+      gc.height = Math.max(1, Math.ceil(glowFull * dpr));
+      var gg = gc.getContext('2d');
+      gg.setTransform(dpr, 0, 0, dpr, 0, 0);
+      var mid = glowFull * 0.5;
+      var halo = gg.createRadialGradient(mid, mid, size * 0.42, mid, mid, glowFull * 0.5);
+      halo.addColorStop(0, PALETTE[j].light);
+      halo.addColorStop(0.5, PALETTE[j].base);
+      halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      gg.fillStyle = halo;
+      gg.beginPath();
+      gg.arc(mid, mid, glowFull * 0.5, 0, Math.PI * 2);
+      gg.fill();
+      glows.push(gc);
     }
 
     buildBoardSprite();
@@ -1608,9 +1634,10 @@
     ctx.globalAlpha = alpha;
     ctx.translate(cx, cy);
     if (scale !== 1) ctx.scale(scale, scale);
-    if (glowAmt > 0) {
-      ctx.shadowColor = glow;
-      ctx.shadowBlur = m.cell * 0.62 * glowAmt;
+    if (glowAmt > 0 && glows[idx]) {
+      ctx.globalAlpha = alpha * clamp01(glowAmt) * 0.34;
+      ctx.drawImage(glows[idx], -glowFull * 0.5, -glowFull * 0.5, glowFull, glowFull);
+      ctx.globalAlpha = alpha;
     }
     ctx.drawImage(spr, -full * 0.5, -full * 0.5, full, full);
     ctx.restore();
@@ -1825,14 +1852,15 @@
 
     /* fully opaque, so no tile colour can show through the number */
     ctx.globalAlpha = 1;
-    ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = strong ? 14 : 8;
-    ctx.shadowOffsetY = 2;
+    /* opaque card, separated from the tiles by a dark edge instead of a
+       per-frame shadow blur (the blur cost ~2 ms a frame on a throttled phone
+       and the board behind it is already dark) */
+    roundRectPath(ctx, px - pw * 0.5 - 1.5, py - ph * 0.5 - 1.5, pw + 3, ph + 3, Math.min(ph * 0.5, 18) + 1.5);
+    ctx.fillStyle = 'rgba(2, 4, 10, 0.92)';
+    ctx.fill();
     roundRectPath(ctx, px - pw * 0.5, py - ph * 0.5, pw, ph, Math.min(ph * 0.5, 18));
     ctx.fillStyle = strong ? '#0a0e1b' : '#0d1222';
     ctx.fill();
-    ctx.restore();
     roundRectPath(ctx, px - pw * 0.5, py - ph * 0.5, pw, ph, Math.min(ph * 0.5, 18));
     ctx.strokeStyle = strong ? 'rgba(255, 255, 255, 0.62)' : 'rgba(255, 255, 255, 0.34)';
     ctx.lineWidth = strong ? 2 : 1.5;
@@ -1902,9 +1930,6 @@
       ctx.scale(sc, sc);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-      ctx.shadowBlur = fs * 0.5;
-      ctx.shadowOffsetY = fs * 0.08;
 
       if (f.sub) {
         ctx.font = '800 ' + (fs * 0.42).toFixed(1) + 'px ' + FONT;
