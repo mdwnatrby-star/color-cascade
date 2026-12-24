@@ -275,6 +275,40 @@ body::after {
 
 .mult.bump { transform: scale(1.22); }
 
+#supply.refilled .supply-fill { transition: width 240ms ease-out; }
+#supply.refilled .supply-value { color: #a9f0ff; }
+#supply.refilled { animation: supplyFlash 600ms ease-out; }
+
+@keyframes supplyFlash {
+  0% { filter: brightness(1.9); }
+  100% { filter: brightness(1); }
+}
+
+#overlayRescue .btn + .btn { margin-top: 10px; }
+
+.btn:not(.primary) {
+  color: var(--ink);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.07));
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.btn:not(.primary):hover { background: rgba(255, 255, 255, 0.2); }
+.btn:not(.primary):active { transform: scale(0.97); }
+
+/* the next clear scores at half - say so before the player taps */
+.mult[data-half="true"] {
+  color: #ffd08a;
+  border-color: rgba(255, 176, 92, 0.65);
+  background: rgba(255, 176, 92, 0.16);
+}
+
+.mult[data-on="true"][data-half="true"] {
+  color: #2a1400;
+  border-color: rgba(255, 176, 92, 0.9);
+  background: linear-gradient(180deg, #ffd9a3, #ffb45c);
+}
+
 /* ---------- Stage ---------- */
 
 #stage {
