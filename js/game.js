@@ -328,8 +328,8 @@
       /* rim light */
       g.save();
       roundRectPath(g, pad + size * 0.012, pad + size * 0.012, size - size * 0.024, size - size * 0.024, radius * 0.94);
-      g.strokeStyle = 'rgba(255, 255, 255, 0.30)';
-      g.lineWidth = Math.max(1, size * 0.018);
+      g.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+      g.lineWidth = Math.max(1, size * 0.016);
       g.stroke();
       g.restore();
 
@@ -1082,7 +1082,7 @@
     if (shownMult !== multiplier || shownPenalty !== penaltyNext) {
       shownMult = multiplier;
       shownPenalty = penaltyNext;
-      multEl.textContent = '\u00d7' + multiplier + (penaltyNext ? ' \u00bd' : '');
+      multEl.textContent = penaltyNext ? 'half next' : ('\u00d7' + multiplier);
       multEl.setAttribute('data-on', multiplier > 1 ? 'true' : 'false');
       multEl.setAttribute('data-half', penaltyNext ? 'true' : 'false');
       multEl.classList.add('bump');
@@ -1764,13 +1764,8 @@
     var pulse = 0.72 + 0.28 * Math.sin(now * 0.008);
 
     if (strong) {
-      ctx.save();
-      roundRectPath(ctx, m.bx, m.by, m.side, m.side, m.side * 0.045);
-      ctx.clip();
-      ctx.fillStyle = 'rgba(4, 6, 14, 0.34)';
-      ctx.fillRect(m.bx, m.by, m.side, m.side);
-      ctx.restore();
-
+      /* Only the group under the finger is marked: a glow and a lift, no
+         full-board dim, which used to make every tile's rim read as selected. */
       for (var i = 0; i < sel.cells.length; i++) {
         var cell = sel.cells[i];
         var t = grid[cell.r][cell.c];
@@ -1796,7 +1791,8 @@
     /* the pill the player reads before letting go: exact points, size, multiplier */
     var pv = previewScore(sel.size);
     var line1 = '+' + pv.points;
-    var line2 = sel.size + ' tiles' + (pv.mult > 1 ? '  \u00d7' + pv.mult : '') + (pv.halved ? '  \u00bd' : '');
+    var line2 = sel.size + ' tiles' +
+      (pv.halved ? ', half points' : (pv.mult > 1 ? '  \u00d7' + pv.mult : ''));
     var fs = Math.max(11, m.cell * 0.34);
     var fs2 = Math.max(9, m.cell * 0.2);
     ctx.save();
@@ -1821,20 +1817,30 @@
     if (above - ph * 0.5 > m.by + m.pad * 0.9) {
       py = above;
     } else {
-      py = Math.min(m.by + m.side - ph * 0.5 - 6, cellY(maxRow) + m.cell + m.gap * 0.55 + ph * 0.5);
+      py = cellY(maxRow) + m.cell + m.gap * 0.55 + ph * 0.5;
     }
+    /* never let the pill be cut by the board edge */
+    py = Math.max(m.by + ph * 0.5 + 6, Math.min(m.by + m.side - ph * 0.5 - 6, py));
+    px = Math.max(m.bx + pw * 0.5 + 6, Math.min(m.bx + m.side - pw * 0.5 - 6, px));
 
-    ctx.globalAlpha = strong ? 0.96 : 0.55;
+    /* fully opaque, so no tile colour can show through the number */
+    ctx.globalAlpha = 1;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = strong ? 14 : 8;
+    ctx.shadowOffsetY = 2;
     roundRectPath(ctx, px - pw * 0.5, py - ph * 0.5, pw, ph, Math.min(ph * 0.5, 18));
-    ctx.fillStyle = 'rgba(8, 11, 22, 0.86)';
+    ctx.fillStyle = strong ? '#0a0e1b' : '#0d1222';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-    ctx.lineWidth = 1;
+    ctx.restore();
+    roundRectPath(ctx, px - pw * 0.5, py - ph * 0.5, pw, ph, Math.min(ph * 0.5, 18));
+    ctx.strokeStyle = strong ? 'rgba(255, 255, 255, 0.62)' : 'rgba(255, 255, 255, 0.34)';
+    ctx.lineWidth = strong ? 2 : 1.5;
     ctx.stroke();
     ctx.fillStyle = '#ffffff';
     ctx.font = '800 ' + fs.toFixed(1) + 'px ' + FONT;
     ctx.fillText(line1, px, py - fs * 0.32);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.fillStyle = strong ? 'rgba(255, 255, 255, 0.86)' : 'rgba(255, 255, 255, 0.66)';
     ctx.font = '600 ' + fs2.toFixed(1) + 'px ' + FONT;
     ctx.fillText(line2, px, py + fs * 0.62);
     ctx.restore();
