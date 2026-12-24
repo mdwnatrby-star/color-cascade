@@ -1,15 +1,19 @@
 /* Color Cascade — tiny procedural sound engine.
-   Everything is synthesised with WebAudio: no files, no network. */
+   Everything is synthesised with WebAudio: no files, no network.
+
+   Audio state is owned by the platform: inside YouTube Playables the player's
+   own mute setting drives setEnabled() through the SDK, and there is no
+   in-game mute control of our own. */
 (function (global) {
   'use strict';
 
   var ctx = null;
   var master = null;
-  var muted = false;
+  var enabled = true;      // mirrors the YouTube/system audio setting
   var broken = false;
 
   function ensure() {
-    if (broken) return null;
+    if (broken || !enabled) return null;
     if (ctx) {
       if (ctx.state === 'suspended') { ctx.resume().catch(function () {}); }
       return ctx;
@@ -19,7 +23,7 @@
       if (!AC) { broken = true; return null; }
       ctx = new AC();
       master = ctx.createGain();
-      master.gain.value = muted ? 0 : 0.5;
+      master.gain.value = 0.5;
       master.connect(ctx.destination);
     } catch (e) {
       broken = true;
@@ -33,7 +37,7 @@
 
   function tone(opts) {
     var c = ensure();
-    if (!c || muted) return;
+    if (!c || !enabled) return;
     var t0 = now() + (opts.delay || 0);
     var osc = c.createOscillator();
     var gain = c.createGain();
@@ -54,7 +58,7 @@
 
   function noise(opts) {
     var c = ensure();
-    if (!c || muted) return;
+    if (!c || !enabled) return;
     var dur = opts.dur || 0.3;
     var len = Math.floor(c.sampleRate * dur);
     if (len < 1) return;
@@ -89,18 +93,31 @@
     /* Called from a real user gesture. */
     unlock: function () { ensure(); },
 
-    setMuted: function (v) {
-      muted = !!v;
+    /* Follows the platform audio setting (YouTube mute, device volume). */
+    setEnabled: function (v) {
+      enabled = !!v;
       if (master) {
-        try { master.gain.value = muted ? 0 : 0.5; } catch (e) {}
+        try { master.gain.value = enabled ? 0.5 : 0; } catch (e) {}
       }
+      if (enabled) ensure();
     },
 
-    isMuted: function () { return muted; },
+    isEnabled: function () { return enabled; },
+
+    /* Pause and resume the whole audio graph with the game loop. */
+    suspend: function () {
+      if (!ctx) return;
+      try { if (ctx.state === 'running') ctx.suspend().catch(function () {}); } catch (e) {}
+    },
+
+    resume: function () {
+      if (!ctx || !enabled) return;
+      try { if (ctx.state === 'suspended') ctx.resume().catch(function () {}); } catch (e) {}
+    },
 
     clear: function (size, combo) {
       var c = ensure();
-      if (!c || muted) return;
+      if (!c || !enabled) return;
       var step = SCALE[Math.min(SCALE.length - 1, (combo - 1) * 2 + Math.max(0, size - 3))];
       var base = 261.63 * Math.pow(2, step / 12);
       tone({ freq: base, to: base * 1.5, dur: 0.18, type: 'triangle', gain: 0.16 });
