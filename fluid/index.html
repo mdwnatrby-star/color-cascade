@@ -20,6 +20,33 @@
     letter-spacing:.2px;
   }
   #hud.hide{ display:none; }
+  #panel{
+    position:absolute; left:10px; right:10px; top:10px; display:none;
+    background:rgba(3,11,20,.93); border:1px solid rgba(120,200,255,.38);
+    border-radius:12px; padding:12px 14px; color:#e2f2ff;
+    font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;
+    pointer-events:none; box-shadow:0 6px 24px rgba(0,0,0,.5);
+  }
+  #panel.show{ display:block; }
+  #panel .title{
+    font:600 11px/1.2 -apple-system,system-ui,sans-serif; color:#7fb3d5;
+    letter-spacing:1.3px; text-transform:uppercase; margin-bottom:9px;
+  }
+  #panel .row{ display:flex; justify-content:space-between; gap:12px; }
+  #panel .k{ color:#93bcd8; }
+  #panel .v{ font-weight:700; color:#fff; }
+  #panel .verdict{
+    margin-top:11px; padding:9px; border-radius:9px; text-align:center;
+    font:800 22px/1.1 -apple-system,system-ui,sans-serif; letter-spacing:2px;
+  }
+  #panel .pass{ background:#15512c; color:#b8f7c6; }
+  #panel .near{ background:#4b3a0e; color:#ffdf85; }
+  #panel .fail{ background:#571818; color:#ffb3b3; }
+  #measureRow{
+    position:absolute; left:8px; right:8px;
+    bottom:calc(58px + env(safe-area-inset-bottom)); display:flex;
+  }
+  #bMeasure{ flex:1; min-height:42px; font-size:13px; }
   #tools{
     position:absolute; left:8px; right:8px; bottom:calc(8px + env(safe-area-inset-bottom));
     display:flex; gap:7px; align-items:center; justify-content:space-between;
@@ -39,6 +66,8 @@
 <div id="stage">
   <canvas id="view"></canvas>
   <div id="hud" class="hide"></div>
+  <div id="panel"></div>
+  <div id="measureRow"><button id="bMeasure">Measure 20 seconds</button></div>
   <div id="tools">
     <div class="grp">
       <button id="bDraw" class="on">Draw</button>
@@ -78,12 +107,14 @@ const DEN_SCALE_U= parseFloat(Q.get('dsc') || '0');   // 0 = auto-calibrate
 const THRESH     = parseFloat(Q.get('th')  || '0.5');
 const NO_PRES    = Q.get('nopres') === '1';
 const CATCHUP    = Q.get('catchup') !== '0';  // 0 => exactly one physics step per frame
+const ITERS      = Math.max(1, parseInt(Q.get('iters') || '2', 10)); // relaxation iterations
 const MAXV       = 900;       // px / s   velocity clamp (stability guard)
 const MAXDISP    = 3.0;       // px / step positional correction clamp
 
 const stage = document.getElementById('stage');
 const view  = document.getElementById('view');
 const hud   = document.getElementById('hud');
+const panel = document.getElementById('panel');
 
 /* ---------------------------------------------------------------- geometry */
 let VW = 390, VH = 844;              // CSS px (world units)
@@ -119,7 +150,8 @@ function allocFor(n) {
 const barriers = { seg: [], dirty: true };
 const MAX_SEG = 220;
 
-function resetSim() {
+function resetSim(keepBarriers) {
+  const savedSeg = keepBarriers ? barriers.seg.slice() : null;
   const n = NUM;
   allocFor(n);
 
@@ -194,6 +226,7 @@ function resetSim() {
   S.kNear  = d * knMul;
 
   barriers.seg.length = 0;
+  if (savedSeg) for (let k = 0; k < savedSeg.length; k++) barriers.seg.push(savedSeg[k]);
   barriers.dirty = true;
   rebuildMask();
 }
@@ -334,7 +367,13 @@ function step(dt) {
   buildNeighbours();
   const nbr = S.nbr;   // read AFTER the build; it may have grown
 
-  // 2. double density relaxation, pass A: densities
+  // 2-3. Double density relaxation: density pass + symmetric positional
+  //      correction. Running the pair more than once tightens incompressibility
+  //      (the clumpy "cauliflower" look) at a linear cost per iteration.
+  const invRho0 = 1 / rho0;
+  const invRn0 = 1 / S.rhoN0;
+  const h2 = h * h;
+  for (let it = 0; it < ITERS; it++) {
   const invRho0 = 1 / rho0;
   const invRn0 = 1 / S.rhoN0;
   const h2 = h * h;
@@ -363,36 +402,38 @@ function step(dt) {
   }
 
   chk('afterDensity');
-  // 3. pass B: symmetric positional correction
-  dx.fill(0); dy.fill(0);
-  for (let i = 0; i < n; i++) {
-    const xi = x[i], yi = y[i], Pi = pres[i], Pni = presNear[i];
-    const s = nbrStart[i], e = s + nbrCount[i];
-    let ax = 0, ay = 0;
-    for (let k = s; k < e; k++) {
-      const j = nbr[k];
-      const rx = x[j] - xi, ry = y[j] - yi;
-      const r2 = rx * rx + ry * ry;
-      if (r2 >= h2 || r2 < 1e-8) continue;
-      const r = Math.sqrt(r2);
-      const q = 1 - r * invH;
-      const mag = (Pi * q + Pni * q * q) / r;
-      const mx = rx * mag, my = ry * mag;
-      ax -= mx; ay -= my;
-      dx[j] += mx; dy[j] += my;
+    // pass B: symmetric positional correction
+
+    dx.fill(0); dy.fill(0);
+    for (let i = 0; i < n; i++) {
+      const xi = x[i], yi = y[i], Pi = pres[i], Pni = presNear[i];
+      const s = nbrStart[i], e = s + nbrCount[i];
+      let ax = 0, ay = 0;
+      for (let k = s; k < e; k++) {
+        const j = nbr[k];
+        const rx = x[j] - xi, ry = y[j] - yi;
+        const r2 = rx * rx + ry * ry;
+        if (r2 >= h2 || r2 < 1e-8) continue;
+        const r = Math.sqrt(r2);
+        const q = 1 - r * invH;
+        const mag = (Pi * q + Pni * q * q) / r;
+        const mx = rx * mag, my = ry * mag;
+        ax -= mx; ay -= my;
+        dx[j] += mx; dy[j] += my;
+      }
+      dx[i] += ax; dy[i] += ay;
     }
-    dx[i] += ax; dy[i] += ay;
-  }
-  for (let i = 0; i < n; i++) {
-    let ax = dx[i] * 0.5, ay = dy[i] * 0.5;
-    if (!(ax === ax) || !(ay === ay)) { ax = 0; ay = 0; }   // NaN guard
-    const m = ax * ax + ay * ay;
-    if (m > MAXDISP * MAXDISP) {
-      const sc = MAXDISP / Math.sqrt(m);
-      ax = ax === Infinity ? MAXDISP : ax * sc;
-      ay = ay === Infinity ? MAXDISP : ay * sc;
+    for (let i = 0; i < n; i++) {
+      let ax = dx[i] * 0.5, ay = dy[i] * 0.5;
+      if (!(ax === ax) || !(ay === ay)) { ax = 0; ay = 0; }   // NaN guard
+      const m = ax * ax + ay * ay;
+      if (m > MAXDISP * MAXDISP) {
+        const sc = MAXDISP / Math.sqrt(m);
+        ax = ax === Infinity ? MAXDISP : ax * sc;
+        ay = ay === Infinity ? MAXDISP : ay * sc;
+      }
+      x[i] += ax; y[i] += ay;
     }
-    x[i] += ax; y[i] += ay;
   }
 
   chk('afterCorrection');
@@ -836,6 +877,8 @@ const MET = {
   startedAt: -1,
   nan: 0,
   steps: 0,
+  benchActive: false,
+  benchEnd: 0,
 };
 
 function resize() {
@@ -871,9 +914,11 @@ function loop(now) {
   if (gl) renderGl(now); else renderCpu(now);
   const t2 = performance.now();
 
-  MET.phys += t1 - t0;
-  MET.rend += t2 - t1;
-  MET.frames.push(dtMs);
+  if (MET.benchActive) {
+    MET.phys += t1 - t0;
+    MET.rend += t2 - t1;
+    MET.frames.push(dtMs);
+  }
   frameCount++;
 
   if (MET.tFirstFrame < 0) MET.tFirstFrame = now;
@@ -889,7 +934,7 @@ function loop(now) {
     }
   }
 
-  if (BENCH && MET.startedAt > 0 && now - MET.startedAt > BENCH_DUR * 1000) finishBench();
+  if (MET.benchActive && now >= MET.benchEnd) finishBench();
 }
 
 /* -------------------------------------------------------------- bench API */
@@ -928,6 +973,8 @@ function occupancyMap() {
   }
   return rows;
 }
+
+window.__SEGCOUNT__ = function () { return barriers.seg.length / 4; };
 
 window.__DIAG__ = function () {
   let minY = 1e9, maxY = -1e9, minX = 1e9, maxX = -1e9;
@@ -977,9 +1024,18 @@ window.__DIAG__ = function () {
   };
 };
 
+function startMeasurement(seconds) {
+  window.__BENCH__.done = false;
+  window.__BENCH__.result = null;
+  MET.frames.length = 0;
+  MET.phys = 0; MET.rend = 0; MET.steps = 0;
+  MET.benchEnd = performance.now() + seconds * 1000;
+  MET.benchActive = true;
+}
+
 function finishBench() {
-  if (window.__BENCH__.done) return;
-  running = false;
+  if (!MET.benchActive) return;
+  MET.benchActive = false;
   const f = MET.frames.slice();
   const sorted = f.slice().sort((a, b) => a - b);
   const sum = f.reduce((a, b) => a + b, 0);
@@ -1018,6 +1074,39 @@ function finishBench() {
     hist: histogram(f),
   };
   window.__BENCH__.done = true;
+  showPanel(window.__BENCH__.result);
+  if (BENCH) running = false;
+}
+
+/* ---------------------------------------------------------- results panel */
+function prow(k, v) {
+  return '<div class="row"><span class="k">' + k + '</span><span class="v">' + v + '</span></div>';
+}
+
+function showPanel(r) {
+  const pass = r.avgFps >= 58 && r.framesOver32ms === 0;
+  const near = r.avgFps >= 50;
+  const cls = pass ? 'pass' : (near ? 'near' : 'fail');
+  const label = pass ? 'PASS' : (near ? 'NEAR' : 'FAIL');
+  let h = '<div class="title">Fluid benchmark &middot; ' + (r.durationMs / 1000).toFixed(1) + ' s</div>';
+  h += prow('Particles', r.particles);
+  h += prow('Average fps', r.avgFps.toFixed(1));
+  h += prow('Worst frame', r.worstFrameMs.toFixed(1) + ' ms');
+  h += prow('Median frame', r.medianFrameMs.toFixed(1) + ' ms');
+  h += prow('Frames over 32 ms', r.framesOver32ms + ' of ' + r.frames);
+  h += prow('Average sim', r.avgSimMs.toFixed(2) + ' ms');
+  h += prow('Average draw', r.avgDrawMs.toFixed(2) + ' ms');
+  h += prow('Broken particles', r.nanParticles);
+  h += '<div class="verdict ' + cls + '">' + label + '</div>';
+  panel.innerHTML = h;
+  panel.classList.add('show');
+  hud.classList.add('hide');
+}
+
+function hidePanel() {
+  panel.classList.remove('show');
+  panel.innerHTML = '';
+  if (SHOW_HUD) hud.classList.remove('hide');
 }
 
 function histogram(f) {
@@ -1065,6 +1154,9 @@ function localPoint(e) {
 }
 
 stage.addEventListener('pointerdown', e => {
+  // Let taps that land on a control behave like normal buttons; otherwise
+  // preventDefault + pointer capture below swallows their click entirely.
+  if (e.target && e.target.closest && e.target.closest('button')) return;
   e.preventDefault();
   if (MET.tFirstInteractive < 0) MET.tFirstInteractive = performance.now();
   drawing = true;
@@ -1110,6 +1202,13 @@ document.getElementById('bClear').addEventListener('click', () => {
 document.getElementById('bReset').addEventListener('click', () => {
   resetSim();
   MET.frames.length = 0;
+  MET.benchActive = false;
+  hidePanel();
+});
+document.getElementById('bMeasure').addEventListener('click', () => {
+  hidePanel();
+  resetSim(true);            // fresh fluid, keep the barriers the user drew
+  startMeasurement(20);
 });
 
 /* ------------------------------------------------------------------ start */
@@ -1144,10 +1243,8 @@ function boot() {
     requestAnimationFrame(function start(t2) {
       MET.startedAt = t2;
       lastT = 0;
+      if (BENCH) startMeasurement(BENCH_DUR);
       requestAnimationFrame(loop);
-      if (!BENCH) {
-        // interactive mode still needs the loop running for measurement-less play
-      }
     });
   });
 
