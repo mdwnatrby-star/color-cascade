@@ -451,8 +451,21 @@
     m.radius = m.cell * 0.245;
     m.shadowPad = m.cell * 0.34;
 
+    /* The vignette and the board spotlight are static between resizes, so they
+       live in CSS behind the canvas instead of being blitted every frame: at
+       DPR2 that blit was a full-canvas copy, the largest single cost left in
+       the frame. Only the geometry the gradients need is handed over. */
+    wrap.style.setProperty('--spot-x', ((m.bx + side * 0.5) / w * 100).toFixed(3) + '%');
+    wrap.style.setProperty('--spot-y', ((m.by + side * 0.5) / h * 100).toFixed(3) + '%');
+    var vcx = w * 0.5;
+    var vcy = h * 0.48;
+    var far = Math.sqrt(vcx * vcx + vcy * vcy);
+    wrap.style.setProperty('--spot-r', side.toFixed(1) + 'px');
+    wrap.style.setProperty('--vig-x', '50%');
+    wrap.style.setProperty('--vig-y', '48%');
+    wrap.style.setProperty('--vig-in', (Math.min(w, h) * 0.25 / far * 100).toFixed(3) + '%');
+
     buildSprites();
-    buildBackdrop();
 
     /* keep the HUD and the supply meter aligned with the board, not the viewport */
     var frame = Math.max(200, Math.round(Math.min(w - 4, side + Math.min(28, side * 0.06))));
@@ -1643,6 +1656,11 @@
     ctx.restore();
   }
 
+  /* One reused result object: tileTransform ran for every tile on every frame,
+     so the fresh object literal was 36 short-lived allocations per frame and
+     enough garbage to trigger a collection mid-cascade. */
+  var tfOut = { dx: 0, dy: 0, s: 1, rot: 0 };
+
   function tileTransform(t, now) {
     var dx = 0;
     var dy = 0;
@@ -1681,46 +1699,14 @@
       }
     }
 
-    return { dx: dx, dy: dy, s: s, rot: rot };
+    tfOut.dx = dx;
+    tfOut.dy = dy;
+    tfOut.s = s;
+    tfOut.rot = rot;
+    return tfOut;
   }
 
-  /* The vignette and the spotlight only change on resize, so they are baked
-     into one offscreen sprite: one blit per frame instead of two full-canvas
-     gradient rasterisations, and the fade reaches zero at the canvas edge so
-     no rectangular seam shows against the page. */
-  function buildBackdrop() {
-    var dpr = m.dpr;
-    var cv = document.createElement('canvas');
-    cv.width = Math.max(1, Math.ceil(m.w * dpr));
-    cv.height = Math.max(1, Math.ceil(m.h * dpr));
-    var g = cv.getContext('2d');
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    var cx = m.w * 0.5;
-    var cy = m.h * 0.48;
-    var far = Math.sqrt(cx * cx + cy * cy);
-    var v = g.createRadialGradient(cx, cy, Math.min(m.w, m.h) * 0.25, cx, cy, far);
-    v.addColorStop(0, 'rgba(3, 5, 12, 0)');
-    v.addColorStop(0.72, 'rgba(3, 5, 12, 0.16)');
-    v.addColorStop(1, 'rgba(3, 5, 12, 0)');
-    g.fillStyle = v;
-    g.fillRect(0, 0, m.w, m.h);
-
-    var scx = m.bx + m.side * 0.5;
-    var scy = m.by + m.side * 0.5;
-    var s = g.createRadialGradient(scx, scy, m.side * 0.2, scx, scy, m.side * 1.0);
-    s.addColorStop(0, 'rgba(120, 145, 255, 0.17)');
-    s.addColorStop(0.5, 'rgba(98, 118, 225, 0.085)');
-    s.addColorStop(1, 'rgba(60, 70, 160, 0)');
-    g.fillStyle = s;
-    g.fillRect(0, 0, m.w, m.h);
-
-    backdropSprite = cv;
-  }
-
-  function drawVignetteBackground() {
-    if (backdropSprite) ctx.drawImage(backdropSprite, 0, 0, m.w, m.h);
-  }
+  /* The backdrop itself is CSS (#boardWrap::before); see layout(). */
 
   function drawBoardPanel() {
     if (!boardSprite) return;
@@ -1978,7 +1964,6 @@
       ctx.translate(Math.sin(flashP * 46) * amp, Math.cos(flashP * 37) * amp * 0.6);
     }
 
-    drawVignetteBackground();
     drawBoardPanel();
 
     ctx.save();
