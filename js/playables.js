@@ -293,6 +293,46 @@
   }
 
   /* ---------------------------------------------------------------- *
+   *  Ads. Both resolve false whenever there is no ad path - outside
+   *  Playables, without the SDK, or when the request fails - so the
+   *  game's fallback is the path a plain web player always takes.
+   * ---------------------------------------------------------------- */
+
+  function requestInterstitialAd() {
+    var g = sdk();
+    if (!inPlayables() || !g.ads || typeof g.ads.requestInterstitialAd !== 'function') {
+      return Promise.resolve(false);
+    }
+    try {
+      var p = g.ads.requestInterstitialAd();
+      if (p && typeof p.then === 'function') {
+        return p.then(function () { return true; }, function (err) { note('requestInterstitialAd', err); return false; });
+      }
+      return Promise.resolve(true);
+    } catch (err) {
+      note('requestInterstitialAd', err);
+      return Promise.resolve(false);
+    }
+  }
+
+  function requestRewardedAd(rewardId) {
+    var g = sdk();
+    if (!inPlayables() || !g.ads || typeof g.ads.requestRewardedAd !== 'function') {
+      return Promise.resolve(false);
+    }
+    try {
+      var p = g.ads.requestRewardedAd(String(rewardId));
+      if (p && typeof p.then === 'function') {
+        return p.then(function (earned) { return earned === true; }, function (err) { note('requestRewardedAd', err); return false; });
+      }
+      return Promise.resolve(false);
+    } catch (err) {
+      note('requestRewardedAd', err);
+      return Promise.resolve(false);
+    }
+  }
+
+  /* ---------------------------------------------------------------- *
    *  Read-only surface
    * ---------------------------------------------------------------- */
 
@@ -309,6 +349,8 @@
     onAudioEnabledChange: onAudioEnabledChange,
     loadSave: loadSave,
     save: save,
-    sendScore: sendScore
+    sendScore: sendScore,
+    requestInterstitialAd: requestInterstitialAd,
+    requestRewardedAd: requestRewardedAd
   };
 })(window);
