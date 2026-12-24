@@ -1,0 +1,1178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Fluid 60 - feasibility gate</title>
+<style>
+  :root{ --ink:#cfe9ff; }
+  *{ -webkit-tap-highlight-color:transparent; }
+  html,body{ margin:0; padding:0; height:100%; overflow:hidden; background:#05080e; }
+  #stage{ position:fixed; inset:0; touch-action:none; cursor:crosshair; }
+  canvas#view{ position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #hud{
+    position:absolute; left:8px; top:8px; pointer-events:none;
+    font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--ink); background:rgba(3,9,16,.52);
+    padding:5px 7px; border-radius:6px; white-space:pre;
+    border:1px solid rgba(120,200,255,.16);
+    letter-spacing:.2px;
+  }
+  #hud.hide{ display:none; }
+  #tools{
+    position:absolute; left:8px; right:8px; bottom:calc(8px + env(safe-area-inset-bottom));
+    display:flex; gap:7px; align-items:center; justify-content:space-between;
+    font:12px/1 -apple-system,system-ui,sans-serif;
+  }
+  .grp{ display:flex; gap:6px; }
+  button{
+    -webkit-appearance:none; appearance:none; border:1px solid rgba(120,200,255,.28);
+    background:rgba(10,24,40,.72); color:#bfe4ff; font:12px/1 inherit;
+    padding:9px 11px; border-radius:9px; min-height:38px; min-width:44px;
+  }
+  button:active{ background:rgba(40,110,170,.75); }
+  button.on{ background:rgba(45,130,200,.85); color:#fff; border-color:rgba(160,225,255,.6); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="view"></canvas>
+  <div id="hud" class="hide"></div>
+  <div id="tools">
+    <div class="grp">
+      <button id="bDraw" class="on">Draw</button>
+      <button id="bErase">Erase</button>
+    </div>
+    <div class="grp">
+      <button id="bClear">Clear</button>
+      <button id="bReset">Reset</button>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+/* ============================================================================
+   FLUID 60 - a standalone 2D fluid feasibility gate.
+   Physics : Clavet-style double density relaxation (position based, 2 passes
+             over a neighbour list), velocity viscosity, hard wall + barrier
+             collision. CPU, typed arrays, no allocation per frame.
+   Render  : additive point-sprite density field -> thresholded metaball
+             composite with density-gradient normals, specular + rim.
+   No external assets. No network. Single file.
+   ==========================================================================*/
+
+const Q = new URLSearchParams(location.search);
+const NUM        = Math.max(200, parseInt(Q.get('n') || '2000', 10));
+const BENCH      = Q.get('bench') === '1';
+const BENCH_DUR  = parseFloat(Q.get('dur') || '60');
+const OUT_SCALE  = parseFloat(Q.get('scale') || '0.5');   // composite res / CSS px
+const DEN_SCALE  = parseFloat(Q.get('denscale') || '0.25');// density res / CSS px
+const RENDER     = (Q.get('render') || 'gl');             // 'gl' | 'cpu'
+const SHOW_HUD   = Q.get('hud') === '1' || !BENCH;
+const FIXED_DT   = 1 / 60;
+const GRAV       = parseFloat(Q.get('grav') || '900');  // px / s^2
+const NO_VIS     = Q.get('novis') === '1';
+const VISC       = parseFloat(Q.get('visc') || '0.40');
+const DEN_SCALE_U= parseFloat(Q.get('dsc') || '0');   // 0 = auto-calibrate
+const THRESH     = parseFloat(Q.get('th')  || '0.5');
+const NO_PRES    = Q.get('nopres') === '1';
+const CATCHUP    = Q.get('catchup') !== '0';  // 0 => exactly one physics step per frame
+const MAXV       = 900;       // px / s   velocity clamp (stability guard)
+const MAXDISP    = 3.0;       // px / step positional correction clamp
+
+const stage = document.getElementById('stage');
+const view  = document.getElementById('view');
+const hud   = document.getElementById('hud');
+
+/* ---------------------------------------------------------------- geometry */
+let VW = 390, VH = 844;              // CSS px (world units)
+let DPR = 1;
+let outW = 195, outH = 422;          // composite pixels
+let denW = 98,  denH = 211;          // density field pixels
+
+/* ------------------------------------------------------------------ solver */
+const S = {
+  n: 0,
+  x: null, y: null, px: null, py: null, vx: null, vy: null,
+  dx: null, dy: null, rho: null, rhoNear: null, pres: null, presNear: null,
+  cell: null, sorted: null, cellStart: null, fill: null,
+  nbrStart: null, nbr: null, nbrCount: null,
+  h: 20, d: 8, rho0: 1, kStiff: 0, kNear: 0, invH: 0.05,
+  gw: 1, gh: 1, invCell: 0.05,
+};
+
+function allocFor(n) {
+  S.n = n;
+  S.x = new Float32Array(n); S.y = new Float32Array(n);
+  S.px = new Float32Array(n); S.py = new Float32Array(n);
+  S.vx = new Float32Array(n); S.vy = new Float32Array(n);
+  S.dx = new Float32Array(n); S.dy = new Float32Array(n);
+  S.rho = new Float32Array(n); S.rhoNear = new Float32Array(n);
+  S.pres = new Float32Array(n); S.presNear = new Float32Array(n);
+  S.cell = new Int32Array(n); S.sorted = new Int32Array(n);
+  S.nbrStart = new Int32Array(n + 1); S.nbrCount = new Int32Array(n);
+  S.nbr = new Int32Array(n * NBR_CAP_ALLOC); S.fillNbr = new Int32Array(n + 1);
+}
+
+/* Barrier strokes: flat segment list + a rasterised mask for the shader. */
+const barriers = { seg: [], dirty: true };
+const MAX_SEG = 220;
+
+function resetSim() {
+  const n = NUM;
+  allocFor(n);
+
+  // Fill the lower ~58% of the viewport with a jittered square lattice, then
+  // derive the interaction radius and rest density from the lattice itself so
+  // the solver is self-calibrating for any particle count.
+  const padX = 14, padB = 14, padT = Math.round(VH * 0.40);
+  const boxW = VW - padX * 2, boxH = VH - padB - padT;
+  const area = boxW * boxH;
+  const d = Math.sqrt(area / n);              // lattice spacing
+  const cols = Math.max(1, Math.floor(boxW / d));
+  const rows = Math.max(1, Math.ceil(n / cols));
+  const h = d * 2.05;                         // interaction radius
+
+  let i = 0;
+  for (let r = 0; r < rows && i < n; r++) {
+    for (let c = 0; c < cols && i < n; c++) {
+      S.x[i] = padX + (c + 0.5) * d + (r & 1 ? d * 0.5 : 0);
+      S.y[i] = padT + (r + 0.5) * d;
+      i++;
+    }
+  }
+  // any remainder
+  for (; i < n; i++) { S.x[i] = padX + boxW * 0.5; S.y[i] = padT + boxH * 0.5; }
+
+  S.px.set(S.x); S.py.set(S.y);
+  S.vx.fill(0); S.vy.fill(0);
+  S.h = h; S.invH = 1 / h; S.d = d;
+
+  // Spatial hash grid, cell == h.
+  S.invCell = 1 / h;
+  S.gw = Math.max(1, Math.ceil(VW * S.invCell));
+  S.gh = Math.max(1, Math.ceil(VH * S.invCell));
+  const cells = S.gw * S.gh;
+  S.cellStart = new Int32Array(cells + 1);
+  S.fill = new Int32Array(cells + 1);
+
+
+  // Rest density measured from the lattice that was actually generated.
+  // Deriving it analytically for a different lattice shape leaves a systematic
+  // density bias, which shows up as the body slowly inflating (or crushing).
+  S.rho0 = 1; S.rhoN0 = 1;
+  buildNeighbours();
+  const rds = new Float32Array(n), rns = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const xi = S.x[k], yi = S.y[k];
+    let rd = 0, rn = 0;
+    const a0 = S.nbrStart[k], b0 = a0 + S.nbrCount[k];
+    for (let m = a0; m < b0; m++) {
+      const j = S.nbr[m];
+      const rx = xi - S.x[j], ry = yi - S.y[j];
+      const r2 = rx * rx + ry * ry;
+      if (r2 >= h * h) continue;
+      const q = 1 - Math.sqrt(r2) / h;
+      rd += q * q; rn += q * q * q;
+    }
+    rds[k] = rd; rns[k] = rn;
+  }
+  // Use the *interior* density as the rest value (85th percentile). A mean over
+  // the whole body mixes surface particles in, which makes the interior repel
+  // and the body inflate until every particle reaches the mean.
+  rds.sort(); rns.sort();
+  const pct = 0.85;
+  S.rho0  = Math.max(1e-3, rds[Math.floor(pct * (n - 1))]);
+  S.rhoN0 = Math.max(1e-3, rns[Math.floor(pct * (n - 1))]);
+
+  // Stiffness as displacement (px) per 100% density error, summed over the
+  // neighbour set; calibrated against column height in harness/ksweep.mjs.
+  const kMul  = parseFloat(Q.get('k')  || '6');
+  const knMul = parseFloat(Q.get('kn') || '0.35');
+  S.kStiff = d * kMul;
+  S.kNear  = d * knMul;
+
+  barriers.seg.length = 0;
+  barriers.dirty = true;
+  rebuildMask();
+}
+
+/* ------------------------------------------------------- spatial hash grid */
+const KERNEL_K = 1.30;      // density splat radius in units of h (smooths the field)
+const NBR_CAP = 64;         // hard per-particle neighbour cap (rest count ~16)
+const NBR_CAP_ALLOC = 64;   // per-particle slots reserved up front
+
+function buildNeighbours() {
+  const { n, x, y, invCell, gw, gh, cell, cellStart, fill, sorted,
+          nbr, nbrStart, nbrCount, h } = S;
+  const cells = gw * gh;
+
+  // 1. bucket particles by cell (counting sort)
+  cellStart.fill(0);
+  for (let i = 0; i < n; i++) {
+    let cx = (x[i] * invCell) | 0; if (cx < 0) cx = 0; else if (cx >= gw) cx = gw - 1;
+    let cy = (y[i] * invCell) | 0; if (cy < 0) cy = 0; else if (cy >= gh) cy = gh - 1;
+    const c = cy * gw + cx;
+    cell[i] = c;
+    cellStart[c + 1]++;
+  }
+  for (let c = 0; c < cells; c++) cellStart[c + 1] += cellStart[c];
+  fill.set(cellStart);
+  for (let i = 0; i < n; i++) sorted[fill[cell[i]]++] = i;
+
+  // 2. count neighbours per particle, then prefix-sum to fixed offsets.
+  //    A flat shared buffer with one global capacity silently starves whichever
+  //    particles are visited last once dense regions overflow it, which looks
+  //    exactly like a collapsing fluid. Per-particle slots cannot do that.
+  const h2 = h * h;
+  const cap = NBR_CAP;
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const c = cell[i];
+    const cy = (c / gw) | 0, cx = c - cy * gw;
+    const y0 = cy > 0 ? cy - 1 : 0, y1 = cy < gh - 1 ? cy + 1 : gh - 1;
+    const x0 = cx > 0 ? cx - 1 : 0, x1 = cx < gw - 1 ? cx + 1 : gw - 1;
+    const xi = x[i], yi = y[i];
+    let cnt = 0;
+    for (let gy = y0; gy <= y1 && cnt < cap; gy++) {
+      const row = gy * gw;
+      for (let gx = x0; gx <= x1 && cnt < cap; gx++) {
+        const cc = row + gx;
+        const e = cellStart[cc + 1];
+        for (let k = cellStart[cc]; k < e; k++) {
+          const j = sorted[k];
+          if (j === i) continue;
+          const rx = xi - x[j], ry = yi - y[j];
+          if (rx * rx + ry * ry >= h2) continue;
+          cnt++;
+          if (cnt >= cap) break;
+        }
+      }
+    }
+    nbrCount[i] = cnt;
+    nbrStart[i] = total;
+    total += cnt;
+  }
+  nbrStart[n] = total;
+
+  // 3. fill the exact slots
+  if (!S.nbr || S.nbr.length < total) {
+    S.nbr = new Int32Array(Math.max(total, n * 8));
+  }
+  const nb = S.nbr;
+  const cur = S.fillNbr || (S.fillNbr = new Int32Array(n + 1));
+  for (let i = 0; i < n; i++) cur[i] = nbrStart[i];
+  for (let i = 0; i < n; i++) {
+    const c = cell[i];
+    const cy = (c / gw) | 0, cx = c - cy * gw;
+    const y0 = cy > 0 ? cy - 1 : 0, y1 = cy < gh - 1 ? cy + 1 : gh - 1;
+    const x0 = cx > 0 ? cx - 1 : 0, x1 = cx < gw - 1 ? cx + 1 : gw - 1;
+    const xi = x[i], yi = y[i];
+    const end = nbrStart[i] + nbrCount[i];
+    for (let gy = y0; gy <= y1; gy++) {
+      const row = gy * gw;
+      for (let gx = x0; gx <= x1; gx++) {
+        const cc = row + gx;
+        const e = cellStart[cc + 1];
+        for (let k = cellStart[cc]; k < e; k++) {
+          const j = sorted[k];
+          if (j === i) continue;
+          const rx = xi - x[j], ry = yi - y[j];
+          if (rx * rx + ry * ry >= h2) continue;
+          if (cur[i] < end) nb[cur[i]++] = j;
+        }
+      }
+    }
+  }
+}
+
+/* ------------------------------------------------------------------- solve */
+const WATCH = Q.get('watch') === '1';
+window.__FIRSTNAN__ = null;
+let stepNo = 0;
+function chk(phase) {
+  if (!WATCH || window.__FIRSTNAN__) return;
+  for (let i = 0; i < S.n; i++) {
+    const bad = [];
+    if (!isFinite(S.x[i]) || !isFinite(S.y[i])) bad.push('pos');
+    if (!isFinite(S.vx[i]) || !isFinite(S.vy[i])) bad.push('vel');
+    if (!isFinite(S.dx[i]) || !isFinite(S.dy[i])) bad.push('disp');
+    if (!isFinite(S.pres[i])) bad.push('pres');
+    if (!isFinite(S.presNear[i])) bad.push('presNear');
+    if (!isFinite(S.rho[i])) bad.push('rho');
+    if (!isFinite(S.rhoNear[i])) bad.push('rhoNear');
+    if (bad.length) {
+      window.__FIRSTNAN__ = { phase, i, stepNo, bad: bad.join(','),
+        x: S.x[i], y: S.y[i], dx: S.dx[i], dy: S.dy[i],
+        pres: S.pres[i], presNear: S.presNear[i], rho: S.rho[i], rhoNear: S.rhoNear[i],
+        kStiff: S.kStiff, kNear: S.kNear, rho0: S.rho0, rhoN0: S.rhoN0 };
+      return;
+    }
+  }
+}
+
+function step(dt) {
+  stepNo++;
+  const { n, x, y, px, py, vx, vy, dx, dy, rho, rhoNear, pres, presNear,
+          nbrStart, nbrCount, invH, h, rho0, kStiff, kNear } = S;
+
+  // 1. integrate
+  const gdt = GRAV * dt;
+  for (let i = 0; i < n; i++) {
+    px[i] = x[i]; py[i] = y[i];
+    let vyi = vy[i] + gdt;
+    if (vyi > MAXV) vyi = MAXV; else if (vyi < -MAXV) vyi = -MAXV;
+    vy[i] = vyi;
+    let vxi = vx[i];
+    if (vxi > MAXV) vxi = MAXV; else if (vxi < -MAXV) vxi = -MAXV;
+    x[i] += vxi * dt;
+    y[i] += vyi * dt;
+  }
+
+  chk('afterIntegrate');
+  buildNeighbours();
+  const nbr = S.nbr;   // read AFTER the build; it may have grown
+
+  // 2. double density relaxation, pass A: densities
+  const invRho0 = 1 / rho0;
+  const invRn0 = 1 / S.rhoN0;
+  const h2 = h * h;
+  for (let i = 0; i < n; i++) {
+    let rd = 0, rn = 0;
+    const xi = x[i], yi = y[i];
+    const s = nbrStart[i], e = s + nbrCount[i];
+    for (let k = s; k < e; k++) {
+      const j = nbr[k];
+      const rx = xi - x[j], ry = yi - y[j];
+      const r2 = rx * rx + ry * ry;
+      if (r2 >= h2) continue;
+      const q = 1 - Math.sqrt(r2) * invH;
+      const q2 = q * q;
+      rd += q2;
+      rn += q2 * q;
+    }
+    rho[i] = rd;
+    rhoNear[i] = rn;
+    // Relative density error on both terms, so a relaxed lattice is an exact
+    // equilibrium (P = Pnear = 0). A raw near-density term is always repulsive.
+    const p = kStiff * (rd * invRho0 - 1);
+    const pn = kNear * (rn * invRn0 - 1);
+    pres[i] = p > 0 ? p : 0;
+    presNear[i] = pn > 0 ? pn : 0;
+  }
+
+  chk('afterDensity');
+  // 3. pass B: symmetric positional correction
+  dx.fill(0); dy.fill(0);
+  for (let i = 0; i < n; i++) {
+    const xi = x[i], yi = y[i], Pi = pres[i], Pni = presNear[i];
+    const s = nbrStart[i], e = s + nbrCount[i];
+    let ax = 0, ay = 0;
+    for (let k = s; k < e; k++) {
+      const j = nbr[k];
+      const rx = x[j] - xi, ry = y[j] - yi;
+      const r2 = rx * rx + ry * ry;
+      if (r2 >= h2 || r2 < 1e-8) continue;
+      const r = Math.sqrt(r2);
+      const q = 1 - r * invH;
+      const mag = (Pi * q + Pni * q * q) / r;
+      const mx = rx * mag, my = ry * mag;
+      ax -= mx; ay -= my;
+      dx[j] += mx; dy[j] += my;
+    }
+    dx[i] += ax; dy[i] += ay;
+  }
+  for (let i = 0; i < n; i++) {
+    let ax = dx[i] * 0.5, ay = dy[i] * 0.5;
+    if (!(ax === ax) || !(ay === ay)) { ax = 0; ay = 0; }   // NaN guard
+    const m = ax * ax + ay * ay;
+    if (m > MAXDISP * MAXDISP) {
+      const sc = MAXDISP / Math.sqrt(m);
+      ax = ax === Infinity ? MAXDISP : ax * sc;
+      ay = ay === Infinity ? MAXDISP : ay * sc;
+    }
+    x[i] += ax; y[i] += ay;
+  }
+
+  chk('afterCorrection');
+  // 4. walls + barriers
+  collide();
+
+  chk('afterCollide');
+  // 5. velocity from position change
+  const invDt = 1 / dt;
+  for (let i = 0; i < n; i++) {
+    let nvx = (x[i] - px[i]) * invDt;
+    let nvy = (y[i] - py[i]) * invDt;
+    if (nvx > MAXV) nvx = MAXV; else if (nvx < -MAXV) nvx = -MAXV;
+    if (nvy > MAXV) nvy = MAXV; else if (nvy < -MAXV) nvy = -MAXV;
+    vx[i] = nvx; vy[i] = nvy;
+  }
+
+  chk('afterVelocity');
+  // 6. viscosity
+  if (!NO_VIS) applyViscosity(dt);
+  chk('afterViscosity');
+}
+
+function collide() {
+  const { n, x, y, vx, vy } = S;
+  const rad = S.d * 0.5;
+  const L = rad, R = VW - rad, T = rad, B = VH - rad;
+  for (let i = 0; i < n; i++) {
+    let xi = x[i], yi = y[i];
+    if (xi < L) { xi = L; if (vx[i] < 0) vx[i] *= -0.1; }
+    else if (xi > R) { xi = R; if (vx[i] > 0) vx[i] *= -0.1; }
+    if (yi < T) { yi = T; if (vy[i] < 0) vy[i] *= -0.1; }
+    else if (yi > B) { yi = B; if (vy[i] > 0) vy[i] *= -0.1; }
+    x[i] = xi; y[i] = yi;
+  }
+  const segs = barriers.seg;
+  if (!segs.length) return;
+  const br = S.d * 0.85;
+  for (let s = 0; s < segs.length; s += 4) {
+    const ax0 = segs[s], ay0 = segs[s + 1], bx = segs[s + 2], by = segs[s + 3];
+    const minx = Math.min(ax0, bx) - br, maxx = Math.max(ax0, bx) + br;
+    const miny = Math.min(ay0, by) - br, maxy = Math.max(ay0, by) + br;
+    const ex = bx - ax0, ey = by - ay0;
+    const elen2 = ex * ex + ey * ey || 1e-6;
+    for (let i = 0; i < n; i++) {
+      const xi = x[i], yi = y[i];
+      if (xi < minx || xi > maxx || yi < miny || yi > maxy) continue;
+      let t = ((xi - ax0) * ex + (yi - ay0) * ey) / elen2;
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      const cx = ax0 + ex * t, cy = ay0 + ey * t;
+      let nx = xi - cx, ny = yi - cy;
+      const d2 = nx * nx + ny * ny;
+      if (d2 >= br * br || d2 < 1e-9) continue;
+      const dd = Math.sqrt(d2);
+      nx /= dd; ny /= dd;
+      const push = br - dd;
+      x[i] += nx * push; y[i] += ny * push;
+      const vn = vx[i] * nx + vy[i] * ny;
+      if (vn < 0) { vx[i] -= vn * nx * 1.05; vy[i] -= vn * ny * 1.05; }
+    }
+  }
+}
+
+function applyViscosity(dt) {
+  // XSPH: the correction is a normalised weighted average of neighbour
+  // velocities, so it is a convex combination and cannot overshoot. Clavet's
+  // quadratic impulse form has no such bound and detonates once relative
+  // velocities get large.
+  const { n, x, y, vx, vy, nbr, nbrStart, nbrCount, h, invH } = S;
+  const EPS = VISC;
+  const h2 = h * h;
+  for (let i = 0; i < n; i++) {
+    const xi = x[i], yi = y[i], vxi = vx[i], vyi = vy[i];
+    const s0 = nbrStart[i], e = s0 + nbrCount[i];
+    let dvx = 0, dvy = 0, wsum = 0;
+    for (let k = s0; k < e; k++) {
+      const j = nbr[k];
+      const rx = x[j] - xi, ry = y[j] - yi;
+      const r2 = rx * rx + ry * ry;
+      if (r2 >= h2) continue;
+      const q = 1 - Math.sqrt(r2) * invH;
+      const w = q * q;
+      wsum += w;
+      dvx += (vx[j] - vxi) * w;
+      dvy += (vy[j] - vyi) * w;
+    }
+    if (wsum > 1e-6) {
+      const inv = EPS / wsum;
+      vx[i] = vxi + dvx * inv;
+      vy[i] = vyi + dvy * inv;
+    }
+  }
+}
+
+/* ============================================================== rendering */
+let gl = null, cpuCtx = null, cpuImg = null, cpuBuf = null;
+let denTex = null, maskTex = null, progDen = null, progComp = null;
+let posBuf = null, vaoDen = null, vaoComp = null;
+let maskCanvas = null, maskCtx = null;
+let densityF32 = null;
+
+function setupRenderer() {
+  view.width = outW; view.height = outH;
+  view.style.width = '100%'; view.style.height = '100%';
+
+  densityF32 = new Float32Array(denW * denH);
+  maskCanvas = document.createElement('canvas');
+  maskCanvas.width = outW; maskCanvas.height = outH;
+  maskCtx = maskCanvas.getContext('2d', { willReadFrequently: false });
+
+  if (RENDER === 'cpu') { setupCpu(); return; }
+
+  gl = view.getContext('webgl2', {
+    antialias: false, alpha: false, depth: false, stencil: false,
+    powerPreference: 'high-performance', preserveDrawingBuffer: false,
+    desynchronized: true,
+  });
+  if (!gl) { setupCpu(); return; }
+
+  // float density target when the platform allows it, else 8-bit fallback
+  const hasFloat = !!gl.getExtension('EXT_color_buffer_float');
+  const denInternal = hasFloat ? gl.R16F : gl.R8;
+  const denType = hasFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+
+  denTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, denTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, denInternal, denW, denH, 0, gl.RED, denType, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  maskTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, maskTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, outW, outH, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  progDen = makeProgram(DEN_VS, DEN_FS);
+  progComp = makeProgram(COMP_VS, COMP_FS);
+
+  posBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, S.n * 8, gl.DYNAMIC_DRAW);
+
+  vaoDen = gl.createVertexArray();
+  gl.bindVertexArray(vaoDen);
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  vaoComp = gl.createVertexArray();
+}
+
+function setupCpu() {
+  gl = null;
+  view.width = outW; view.height = outH;
+  cpuCtx = view.getContext('2d', { alpha: false, desynchronized: true });
+  cpuImg = cpuCtx.createImageData(outW, outH);
+  cpuBuf = new Uint32Array(cpuImg.data.buffer);
+  densityF32 = new Float32Array(denW * denH);
+}
+
+function makeProgram(vsSrc, fsSrc) {
+  const vs = compile(gl.VERTEX_SHADER, vsSrc);
+  const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+  const p = gl.createProgram();
+  gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    throw new Error('link: ' + gl.getProgramInfoLog(p));
+  }
+  return p;
+}
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    throw new Error('shader: ' + gl.getShaderInfoLog(s));
+  }
+  return s;
+}
+
+const DEN_VS = `#version 300 es
+in vec2 aPos;
+uniform vec2 uWorld;
+uniform float uSize;
+void main(){
+  vec2 p = aPos / uWorld;
+  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+  gl_PointSize = uSize;
+}`;
+
+const DEN_FS = `#version 300 es
+precision highp float;
+uniform float uScale;
+out vec4 o;
+void main(){
+  vec2 d = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(d, d);
+  if (r2 > 1.0) discard;
+  float w = 1.0 - r2;
+  w = w * w * w;
+  o = vec4(w * uScale, 0.0, 0.0, 1.0);
+}`;
+
+const COMP_VS = `#version 300 es
+in vec2 aPos;
+void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+const COMP_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uDen;
+uniform sampler2D uMask;
+uniform vec2 uRes;
+uniform vec2 uTexel;
+uniform float uThresh;
+uniform float uGrad;
+uniform float uTime;
+out vec4 o;
+
+float D(vec2 uv){ return texture(uDen, uv).r; }
+
+void main(){
+  vec2 uv = gl_FragCoord.xy / uRes;
+
+  // background: deep tank gradient + soft vignette
+  float vy = uv.y;
+  vec3 bg = mix(vec3(0.016,0.031,0.055), vec3(0.035,0.070,0.115), vy);
+  vec2 vv = (uv - 0.5) * vec2(1.05, 1.0);
+  bg *= 1.0 - 0.55 * dot(vv, vv);
+
+  float d = D(uv);
+  float dx = D(uv + vec2(uTexel.x, 0.0)) - D(uv - vec2(uTexel.x, 0.0));
+  float dy = D(uv + vec2(0.0, uTexel.y)) - D(uv - vec2(0.0, uTexel.y));
+
+  float m = texture(uMask, uv).r;
+
+  float surf = smoothstep(uThresh - 0.045, uThresh + 0.045, d);
+  float hgt  = clamp((d - uThresh) * 2.6, 0.0, 1.0);
+
+  vec3 N = normalize(vec3(-dx * uGrad, -dy * uGrad, 1.0));
+  vec3 L = normalize(vec3(-0.42, 0.62, 0.66));
+  float diff = clamp(dot(N, L), 0.0, 1.0);
+  float spec = pow(clamp(dot(N, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0, 1.0), 42.0);
+  float rim  = pow(1.0 - clamp(N.z, 0.0, 1.0), 2.2);
+
+  vec3 deep    = vec3(0.035, 0.190, 0.400);
+  vec3 shallow = vec3(0.180, 0.560, 0.840);
+  vec3 water = mix(deep, shallow, hgt);
+  water = water * (0.50 + 0.85 * diff);
+  water += vec3(0.55, 0.82, 1.0) * spec * 0.32;
+  water += vec3(0.25, 0.55, 0.85) * rim * 0.22;
+
+  // refraction-ish darkening of the tank behind the liquid
+  vec3 col = mix(bg, water, surf);
+
+  // barrier mask on top
+  vec3 stone = vec3(0.62, 0.70, 0.80);
+  float edge = smoothstep(0.25, 0.75, m);
+  col = mix(col, stone, edge);
+
+  // gentle film grain to hide 8-bit banding
+  float n = fract(sin(dot(gl_FragCoord.xy + uTime, vec2(12.9898, 78.233))) * 43758.5453);
+  col += (n - 0.5) * 0.012;
+
+  o = vec4(col, 1.0);
+}`;
+
+function uploadMask() {
+  if (!maskCanvas) return;
+  if (gl) {
+    gl.bindTexture(gl.TEXTURE_2D, maskTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, maskCanvas);
+  }
+  barriers.dirty = false;
+}
+
+function rebuildMask() {
+  if (!maskCtx) return;
+  const sx = outW / VW, sy = outH / VH;
+  maskCtx.setTransform(1, 0, 0, 1, 0, 0);
+  maskCtx.clearRect(0, 0, outW, outH);
+  maskCtx.setTransform(sx, 0, 0, sy, 0, 0);
+  maskCtx.strokeStyle = '#fff';
+  maskCtx.lineCap = 'round';
+  maskCtx.lineJoin = 'round';
+  maskCtx.lineWidth = Math.max(6, S.d * 1.7);
+  const segs = barriers.seg;
+  for (let s = 0; s < segs.length; s += 4) {
+    maskCtx.beginPath();
+    maskCtx.moveTo(segs[s], segs[s + 1]);
+    maskCtx.lineTo(segs[s + 2], segs[s + 3]);
+    maskCtx.stroke();
+  }
+  barriers.dirty = true;
+  uploadMask();
+}
+
+/* density field splat for the CPU renderer */
+function buildDensityCpu() {
+  const { n, x, y } = S;
+  const f = densityF32;
+  f.fill(0);
+  const sx = denW / VW, sy = denH / VH;
+  const rad = (S.h * 0.78) * Math.min(sx, sy);
+  const invRad = 1 / rad;
+  const r2max = rad * rad;
+  for (let i = 0; i < n; i++) {
+    const cx = x[i] * sx, cy = y[i] * sy;
+    const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(denW - 1, Math.ceil(cx + rad));
+    const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(denH - 1, Math.ceil(cy + rad));
+    for (let gy = y0; gy <= y1; gy++) {
+      const ddy = gy + 0.5 - cy;
+      const row = gy * denW;
+      for (let gx = x0; gx <= x1; gx++) {
+        const ddx = gx + 0.5 - cx;
+        const r2 = ddx * ddx + ddy * ddy;
+        if (r2 >= r2max) continue;
+        const w = 1 - r2 / r2max;
+        f[row + gx] += w * w * w;
+      }
+    }
+  }
+}
+
+function renderCpu(time) {
+  buildDensityCpu();
+  const f = densityF32;
+  const buf = cpuBuf;
+  const px = outW / denW, py = outH / denH;
+  const THRESH = 0.62;
+  for (let oy = 0; oy < outH; oy++) {
+    const gyf = (oy + 0.5) / py - 0.5;
+    const gy0 = Math.max(0, Math.min(denH - 1, Math.round(gyf)));
+    const gy1 = Math.max(0, Math.min(denH - 1, Math.round(gyf) - 1));
+    const gy2 = Math.max(0, Math.min(denH - 1, Math.round(gyf) + 1));
+    const rowO = oy * outW;
+    for (let ox = 0; ox < outW; ox++) {
+      const gxf = (ox + 0.5) / px - 0.5;
+      const gx0 = Math.max(0, Math.min(denW - 1, Math.round(gxf)));
+      const d = f[gy0 * denW + gx0];
+      const dx = f[gy0 * denW + Math.max(0, gx0 + 1)] - f[gy0 * denW + Math.max(0, gx0 - 1)];
+      const dy = f[gy2 * denW + gx0] - f[gy1 * denW + gx0];
+      let r = 8, g = 16, b = 28;
+      const t = (d - THRESH) / 0.11 + 0.5;
+      if (t > 0) {
+        const surf = t > 1 ? 1 : t;
+        const hgt = Math.max(0, Math.min(1, (d - THRESH) * 2.6));
+        const nl = 1 / Math.sqrt(dx * dx * 900 + dy * dy * 900 + 1);
+        const nz = nl;
+        const nx = -dx * 30 * nl, ny = -dy * 30 * nl;
+        const diff = Math.max(0, nx * -0.42 + ny * 0.62 + nz * 0.66);
+        const spec = Math.pow(Math.max(0, nz * 0.82 + 0.18), 42) * 200;
+        const wr = (8 + (46 - 8) * hgt) * (0.5 + 0.85 * diff) + spec * 0.55;
+        const wg = (48 + (143 - 48) * hgt) * (0.5 + 0.85 * diff) + spec * 0.82;
+        const wb = (102 + (214 - 102) * hgt) * (0.5 + 0.85 * diff) + spec;
+        r = r + (wr - r) * surf; g = g + (wg - g) * surf; b = b + (wb - b) * surf;
+      }
+      const ri = r < 0 ? 0 : r > 255 ? 255 : r;
+      const gi = g < 0 ? 0 : g > 255 ? 255 : g;
+      const bi = b < 0 ? 0 : b > 255 ? 255 : b;
+      buf[rowO + ox] = 0xff000000 | (bi << 16) | (gi << 8) | ri;
+    }
+  }
+  cpuCtx.putImageData(cpuImg, 0, 0);
+}
+
+function renderGl(time) {
+  const { n, x, y } = S;
+
+  // ---- density pass (additive point sprites into denW x denH)
+  const f32 = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) { f32[i * 2] = x[i]; f32[i * 2 + 1] = y[i]; }
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, f32);
+
+  gl.disable(gl.BLEND);
+  gl.viewport(0, 0, denW, denH);
+  gl.useProgram(progDen);
+  gl.bindVertexArray(vaoDen);
+  gl.uniform2f(gl.getUniformLocation(progDen, 'uWorld'), VW, VH);
+  const radDen = Math.max(2.0, S.h * KERNEL_K * (denW / VW));
+  gl.uniform1f(gl.getUniformLocation(progDen, 'uSize'), radDen * 2.0);
+  gl.uniform1f(gl.getUniformLocation(progDen, 'uScale'), denScaleU);
+  gl.bindTexture(gl.TEXTURE_2D, denTex);
+  // render-to-texture via a small FBO created lazily
+  gl.bindFramebuffer(gl.FRAMEBUFFER, denFbo);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.drawArrays(gl.POINTS, 0, n);
+  gl.disable(gl.BLEND);
+
+  // ---- composite pass
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, outW, outH);
+  gl.useProgram(progComp);
+  gl.bindVertexArray(vaoComp);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, denTex);
+  gl.uniform1i(gl.getUniformLocation(progComp, 'uDen'), 0);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, maskTex);
+  gl.uniform1i(gl.getUniformLocation(progComp, 'uMask'), 1);
+  gl.uniform2f(gl.getUniformLocation(progComp, 'uRes'), outW, outH);
+  gl.uniform2f(gl.getUniformLocation(progComp, 'uTexel'), 1 / denW, 1 / denH);
+  gl.uniform1f(gl.getUniformLocation(progComp, 'uThresh'), THRESH);
+  gl.uniform1f(gl.getUniformLocation(progComp, 'uGrad'), 2.15);
+  gl.uniform1f(gl.getUniformLocation(progComp, 'uTime'), time * 0.001);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+  gl.bindVertexArray(null);
+}
+
+let denFbo = null;
+// Density gain: chosen so one point sprite's peak contribution times the
+// number of overlapping particles in a rest lattice lands near 1.0.
+let denScaleU = DEN_SCALE_U;
+function calibrateDensity() {
+  if (DEN_SCALE_U > 0) { denScaleU = DEN_SCALE_U; return; }
+  const radDen = Math.max(2.0, S.h * KERNEL_K * (denW / VW));
+  const spacingDen = S.d * (denW / VW);
+  const overlap = (Math.PI * radDen * radDen) / (spacingDen * spacingDen);
+  const peak = Math.max(1e-3, overlap * 0.25);
+  denScaleU = 1.0 / peak;
+}
+
+/* ============================================================== main loop */
+let running = true, acc = 0, lastT = 0;
+let frameCount = 0, hudTimer = 0, fpsWindow = 0, fpsFrames = 0;
+
+const MET = {
+  frames: [],          // frame delta ms
+  phys: 0, rend: 0,    // accumulated ms
+  tFirstFrame: -1,     // ms since navigation start
+  tFirstInteractive: -1,
+  startedAt: -1,
+  nan: 0,
+  steps: 0,
+};
+
+function resize() {
+  VW = stage.clientWidth || 390;
+  VH = stage.clientHeight || 844;
+  DPR = Math.min(window.devicePixelRatio || 1, 3);
+  outW = Math.max(64, Math.round(VW * OUT_SCALE));
+  outH = Math.max(64, Math.round(VH * OUT_SCALE));
+  denW = Math.max(32, Math.round(VW * DEN_SCALE));
+  denH = Math.max(32, Math.round(VH * DEN_SCALE));
+}
+
+function loop(now) {
+  if (!running) return;
+  requestAnimationFrame(loop);
+
+  if (lastT === 0) { lastT = now; return; }
+  let dtMs = now - lastT;
+  lastT = now;
+
+  // fixed-timestep accumulator, clamped so a hitch cannot explode the sim
+  if (dtMs > 250) dtMs = 250;
+  acc += dtMs / 1000;
+  let steps = 0;
+  const t0 = performance.now();
+  const maxSteps = CATCHUP ? 3 : 1;
+  while (acc >= FIXED_DT && steps < maxSteps) { step(FIXED_DT); acc -= FIXED_DT; steps++; }
+  if (acc > FIXED_DT * 3) acc = 0;
+  MET.steps += steps;
+  const t1 = performance.now();
+
+  if (barriers.dirty) rebuildMask();
+  if (gl) renderGl(now); else renderCpu(now);
+  const t2 = performance.now();
+
+  MET.phys += t1 - t0;
+  MET.rend += t2 - t1;
+  MET.frames.push(dtMs);
+  frameCount++;
+
+  if (MET.tFirstFrame < 0) MET.tFirstFrame = now;
+
+  if (SHOW_HUD) {
+    fpsWindow += dtMs; fpsFrames++;
+    if (fpsWindow > 400) {
+      const fps = 1000 / (fpsWindow / fpsFrames);
+      hud.textContent =
+        fps.toFixed(0) + ' fps  ' + (t1 - t0).toFixed(1) + 'ms sim  ' +
+        (t2 - t1).toFixed(1) + 'ms draw\n' + S.n + ' particles  ' + outW + 'x' + outH;
+      fpsWindow = 0; fpsFrames = 0;
+    }
+  }
+
+  if (BENCH && MET.startedAt > 0 && now - MET.startedAt > BENCH_DUR * 1000) finishBench();
+}
+
+/* -------------------------------------------------------------- bench API */
+window.__BENCH__ = { ready: false, done: false, result: null };
+
+function nbrStats() {
+  let sum = 0, max = 0, atCap = 0;
+  for (let i = 0; i < S.n; i++) {
+    const c = S.nbrCount[i];
+    sum += c; if (c > max) max = c; if (c >= NBR_CAP) atCap++;
+  }
+  return { mean: sum / Math.max(1, S.n), max, atCap };
+}
+
+function occupancyMap() {
+  const CX = 26, CY = 40;
+  const g = new Int32Array(CX * CY);
+  for (let i = 0; i < S.n; i++) {
+    const xi = S.x[i], yi = S.y[i];
+    if (!isFinite(xi) || !isFinite(yi)) continue;
+    const cx = Math.min(CX - 1, Math.max(0, (xi / VW * CX) | 0));
+    const cy = Math.min(CY - 1, Math.max(0, (yi / VH * CY) | 0));
+    g[cy * CX + cx]++;
+  }
+  let mx = 0;
+  for (let i = 0; i < g.length; i++) if (g[i] > mx) mx = g[i];
+  const ramp = ' .:-=+*#%@';
+  const rows = [];
+  for (let y = 0; y < CY; y++) {
+    let line = '';
+    for (let x = 0; x < CX; x++) {
+      const v = g[y * CX + x];
+      line += v === 0 ? ' ' : ramp[Math.min(9, 1 + Math.floor(v / Math.max(1, mx) * 8.99))];
+    }
+    rows.push(line);
+  }
+  return rows;
+}
+
+window.__DIAG__ = function () {
+  let minY = 1e9, maxY = -1e9, minX = 1e9, maxX = -1e9;
+  let sumRho = 0, maxRho = 0, maxV = 0, nan = 0;
+  for (let i = 0; i < S.n; i++) {
+    const xi = S.x[i], yi = S.y[i];
+    if (!isFinite(xi) || !isFinite(yi)) { nan++; continue; }
+    if (yi < minY) minY = yi; if (yi > maxY) maxY = yi;
+    if (xi < minX) minX = xi; if (xi > maxX) maxX = xi;
+    const rr = S.rho[i] / S.rho0; sumRho += rr; if (rr > maxRho) maxRho = rr;
+    const v = Math.hypot(S.vx[i], S.vy[i]); if (v > maxV) maxV = v;
+  }
+  // CPU density field is the reliable probe (independent of the GL readback path)
+  let maxCpuD = 0;
+  if (densityF32) {
+    buildDensityCpu();
+    for (let i = 0; i < densityF32.length; i++) if (densityF32[i] > maxCpuD) maxCpuD = densityF32[i];
+  }
+  let maxD = 0, meanD = 0, nz = 0;
+  if (gl) {
+    const buf = new Float32Array(denW * denH);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, denFbo);
+    try {
+      gl.readPixels(0, 0, denW, denH, gl.RED, gl.FLOAT, buf);
+      for (let i = 0; i < buf.length; i++) {
+        const v = buf[i];
+        if (v > maxD) maxD = v;
+        if (v > 0.02) { meanD += v; nz++; }
+      }
+      if (nz) meanD /= nz;
+    } catch (e) { maxD = -1; }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  return {
+    n: S.n, nan, minX: +minX.toFixed(1), maxX: +maxX.toFixed(1),
+    minY: +minY.toFixed(1), maxY: +maxY.toFixed(1),
+    meanRhoRatio: +(sumRho / S.n).toFixed(3), maxRhoRatio: +maxRho.toFixed(3),
+    maxVel: +maxV.toFixed(1), d: +S.d.toFixed(2), h: +S.h.toFixed(2),
+    rho0: +S.rho0.toFixed(2), kStiff: +S.kStiff.toFixed(2),
+    maxDensity: +maxD.toFixed(3), meanDensity: +meanD.toFixed(3), coveredTexels: nz,
+    maxCpuDensity: +maxCpuD.toFixed(3),
+    map: occupancyMap(),
+    nbrMean: +nbrStats().mean.toFixed(1),
+    nbrMax: nbrStats().max,
+    nbrAtCap: nbrStats().atCap,
+    avgFps: MET.frames.length ? +(MET.frames.length / (MET.frames.reduce((a, b) => a + b, 0) / 1000)).toFixed(1) : 0,
+  };
+};
+
+function finishBench() {
+  if (window.__BENCH__.done) return;
+  running = false;
+  const f = MET.frames.slice();
+  const sorted = f.slice().sort((a, b) => a - b);
+  const sum = f.reduce((a, b) => a + b, 0);
+  const over32 = f.filter(v => v > 32).length;
+  const over16 = f.filter(v => v > 16.7).length;
+  const p = q => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
+  const durMs = f.reduce((a, b) => a + b, 0);
+  let bad = 0;
+  for (let i = 0; i < S.n; i++) {
+    if (!isFinite(S.x[i]) || !isFinite(S.y[i])) bad++;
+  }
+  window.__BENCH__.result = {
+    particles: S.n,
+    frames: f.length,
+    durationMs: durMs,
+    avgFps: f.length / (durMs / 1000),
+    avgFrameMs: sum / f.length,
+    worstFrameMs: sorted[sorted.length - 1],
+    p95FrameMs: p(0.95),
+    p99FrameMs: p(0.99),
+    medianFrameMs: p(0.5),
+    framesOver32ms: over32,
+    framesOver16ms: over16,
+    avgSimMs: MET.phys / f.length,
+    totalSteps: MET.steps,
+    stepsPerFrame: MET.steps / f.length,
+    simMsPerStep: MET.phys / Math.max(1, MET.steps),
+    frameMsPerStep: sum / Math.max(1, MET.steps),
+    budgetPct: (MET.phys / Math.max(1, MET.steps)) / 16.667 * 100,
+    avgDrawMs: MET.rend / f.length,
+    tFirstFrameMs: MET.tFirstFrame,
+    tFirstInteractiveMs: MET.tFirstInteractive,
+    nanParticles: bad,
+    outW, outH, denW, denH, render: RENDER,
+    vw: VW, vh: VH,
+    hist: histogram(f),
+  };
+  window.__BENCH__.done = true;
+}
+
+function histogram(f) {
+  const edges = [0, 16.7, 20, 24, 32, 40, 50, 66, 100, 1e9];
+  const out = new Array(edges.length - 1).fill(0);
+  for (const v of f) {
+    for (let i = 0; i < edges.length - 1; i++) {
+      if (v >= edges[i] && v < edges[i + 1]) { out[i]++; break; }
+    }
+  }
+  return out;
+}
+
+/* -------------------------------------------------------------- interaction */
+let drawing = false, erasing = false, lastX = 0, lastY = 0, strokeDown = false;
+
+function addSeg(x0, y0, x1, y1) {
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  if (len < 1.5) return;
+  const steps = Math.ceil(len / 8);
+  for (let i = 0; i < steps; i++) {
+    if (barriers.seg.length / 4 >= MAX_SEG) return;
+    const t0 = i / steps, t1 = (i + 1) / steps;
+    barriers.seg.push(
+      x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0,
+      x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
+    );
+  }
+}
+
+function eraseAt(x, y, r) {
+  const segs = barriers.seg;
+  const keep = [];
+  for (let s = 0; s < segs.length; s += 4) {
+    const mx = (segs[s] + segs[s + 2]) / 2, my = (segs[s + 1] + segs[s + 3]) / 2;
+    if (Math.hypot(mx - x, my - y) > r) keep.push(segs[s], segs[s + 1], segs[s + 2], segs[s + 3]);
+  }
+  barriers.seg.length = 0;
+  for (let i = 0; i < keep.length; i++) barriers.seg.push(keep[i]);
+}
+
+function localPoint(e) {
+  const r = view.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * (VW / r.width), y: (e.clientY - r.top) * (VH / r.height) };
+}
+
+stage.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (MET.tFirstInteractive < 0) MET.tFirstInteractive = performance.now();
+  drawing = true;
+  const p = localPoint(e);
+  lastX = p.x; lastY = p.y;
+  strokeDown = true;
+  if (erasing) eraseAt(p.x, p.y, S.d * 2.2);
+  stage.setPointerCapture(e.pointerId);
+}, { passive: false });
+
+stage.addEventListener('pointermove', e => {
+  if (!drawing) return;
+  e.preventDefault();
+  const p = localPoint(e);
+  if (erasing) eraseAt(p.x, p.y, S.d * 2.2);
+  else addSeg(lastX, lastY, p.x, p.y);
+  lastX = p.x; lastY = p.y;
+  barriers.dirty = true;
+}, { passive: false });
+
+const endDraw = e => {
+  if (!drawing) return;
+  drawing = false; strokeDown = false;
+  barriers.dirty = true;
+  try { stage.releasePointerCapture(e.pointerId); } catch (_) {}
+};
+stage.addEventListener('pointerup', endDraw);
+stage.addEventListener('pointercancel', endDraw);
+
+document.getElementById('bDraw').addEventListener('click', () => {
+  erasing = false;
+  document.getElementById('bDraw').classList.add('on');
+  document.getElementById('bErase').classList.remove('on');
+});
+document.getElementById('bErase').addEventListener('click', () => {
+  erasing = true;
+  document.getElementById('bErase').classList.add('on');
+  document.getElementById('bDraw').classList.remove('on');
+});
+document.getElementById('bClear').addEventListener('click', () => {
+  barriers.seg.length = 0; barriers.dirty = true;
+});
+document.getElementById('bReset').addEventListener('click', () => {
+  resetSim();
+  MET.frames.length = 0;
+});
+
+/* ------------------------------------------------------------------ start */
+function boot() {
+  resize();
+  resetSim();
+  setupRenderer();
+  if (gl) {
+    denFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, denFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, denTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    // fullscreen triangle-pair for the composite
+    const qb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, qb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1,
+    ]), gl.STATIC_DRAW);
+    gl.bindVertexArray(vaoComp);
+    gl.bindBuffer(gl.ARRAY_BUFFER, qb);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+  }
+  calibrateDensity();
+  hud.classList.toggle('hide', !SHOW_HUD);
+  window.__BENCH__.ready = true;
+
+  // warm up a couple of frames, then start the measurement window
+  requestAnimationFrame(function first(t) {
+    MET.tFirstFrame = t;
+    requestAnimationFrame(function start(t2) {
+      MET.startedAt = t2;
+      lastT = 0;
+      requestAnimationFrame(loop);
+      if (!BENCH) {
+        // interactive mode still needs the loop running for measurement-less play
+      }
+    });
+  });
+
+  // expose a manual driver for the harness so it can render on demand
+  window.__STEP_FOR_FRAME__ = () => {};
+}
+
+window.addEventListener('resize', () => {
+  const oldW = VW, oldH = VH;
+  resize();
+  for (let i = 0; i < S.n; i++) {
+    S.x[i] *= VW / oldW; S.y[i] *= VH / oldH;
+    S.px[i] = S.x[i]; S.py[i] = S.y[i];
+  }
+  setupRenderer();
+  if (gl) {
+    denFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, denFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, denTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  rebuildMask();
+});
+
+boot();
+</script>
+</body>
+</html>
