@@ -1,0 +1,1827 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Fluid 60 - feasibility gate</title>
+<style>
+  :root{ --ink:#cfe9ff; }
+  *{ -webkit-tap-highlight-color:transparent; }
+  html,body{ margin:0; padding:0; height:100%; overflow:hidden; background:#05080e; }
+  #stage{ position:fixed; inset:0; touch-action:none; cursor:crosshair; }
+  canvas#view{ position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #hud{
+    position:absolute; left:8px; top:8px; pointer-events:none;
+    font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--ink); background:rgba(3,9,16,.52);
+    padding:5px 7px; border-radius:6px; white-space:pre;
+    border:1px solid rgba(120,200,255,.16);
+    letter-spacing:.2px;
+  }
+  #hud.hide{ display:none; }
+  #panel{
+    position:absolute; left:10px; right:10px; top:10px; display:none;
+    background:rgba(3,11,20,.93); border:1px solid rgba(120,200,255,.38);
+    border-radius:12px; padding:12px 14px; color:#e2f2ff;
+    font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;
+    pointer-events:none; box-shadow:0 6px 24px rgba(0,0,0,.5);
+  }
+  #panel.show{ display:block; }
+  #panel .title{
+    font:600 11px/1.2 -apple-system,system-ui,sans-serif; color:#7fb3d5;
+    letter-spacing:1.3px; text-transform:uppercase; margin-bottom:9px;
+  }
+  #panel .row{ display:flex; justify-content:space-between; gap:12px; }
+  #panel .k{ color:#93bcd8; }
+  #panel .v{ font-weight:700; color:#fff; }
+  #panel .verdict{
+    margin-top:11px; padding:9px; border-radius:9px; text-align:center;
+    font:800 22px/1.1 -apple-system,system-ui,sans-serif; letter-spacing:2px;
+  }
+  #panel .pass{ background:#15512c; color:#b8f7c6; }
+  #panel .near{ background:#4b3a0e; color:#ffdf85; }
+  #panel .fail{ background:#571818; color:#ffb3b3; }
+  #measureRow{
+    position:absolute; left:8px; right:8px;
+    bottom:calc(58px + env(safe-area-inset-bottom)); display:flex;
+  }
+  #bMeasure{ flex:1; min-height:42px; font-size:13px; }
+  #bPlay{ background:rgba(34,120,180,.9); border-color:rgba(150,225,255,.6); font-size:15px; }
+  #bPlay.hide{ display:none; }
+  #topbar{
+    position:absolute; left:0; right:0; top:0; padding:8px 10px 0;
+    display:flex; flex-direction:column; gap:6px; pointer-events:none;
+  }
+  #meters{ display:flex; align-items:center; gap:8px; }
+  #meters .meter{ flex:1; }
+  #levels{ display:flex; gap:5px; pointer-events:auto; }
+  .lv{
+    width:22px; height:22px; border-radius:50%; border:1px solid rgba(140,205,255,.34);
+    background:rgba(8,20,34,.72); color:#9fd0f0; font:600 10px/22px system-ui;
+    text-align:center; padding:0; min-width:0; min-height:0;
+  }
+  .lv.on{ background:rgba(50,140,210,.9); color:#fff; border-color:rgba(170,230,255,.7); }
+  .lv.done{ border-color:rgba(255,214,110,.75); }
+  #meters .wrap{ flex:1; display:flex; flex-direction:column; gap:4px; }
+  .meter{ height:7px; border-radius:4px; background:rgba(10,24,40,.75); overflow:hidden; }
+  .meter > div{ height:100%; width:0%; border-radius:4px; transition:width .08s linear; }
+  #progressFill{ background:linear-gradient(90deg,#2f8fd8,#7fe3ff); }
+  #inkFill{ background:linear-gradient(90deg,#8a6d2a,#ffd36a); }
+  #clock{
+    font:600 12px/1 ui-monospace,Menlo,monospace; color:#bfe4ff;
+    min-width:38px; text-align:right;
+  }
+  #target{
+    position:absolute; pointer-events:none; border:2px dashed rgba(150,235,255,.6);
+    border-radius:12px; background:rgba(90,205,255,.08);
+    box-shadow:inset 0 0 26px rgba(90,200,255,.16), 0 0 18px rgba(90,200,255,.12);
+  }
+  #win{
+    position:absolute; inset:0; display:none; align-items:center; justify-content:center;
+    background:rgba(3,8,14,.62); pointer-events:none;
+  }
+  #win.show{ display:flex; }
+  #winCard{
+    pointer-events:auto; display:flex; flex-direction:column; align-items:center; gap:14px;
+    padding:22px 28px; border-radius:18px; background:rgba(6,18,30,.94);
+    border:1px solid rgba(120,200,255,.34);
+  }
+  #winStars{ font:34px/1 system-ui; letter-spacing:6px; color:#ffd36a; }
+  #winStars .off{ color:rgba(255,211,106,.22); }
+  #bNext{ font-size:26px; line-height:1; padding:10px 26px; }
+  #tools{
+    position:absolute; left:8px; right:8px; bottom:calc(8px + env(safe-area-inset-bottom));
+    display:flex; gap:7px; align-items:center; justify-content:space-between;
+    font:12px/1 -apple-system,system-ui,sans-serif;
+  }
+  .grp{ display:flex; gap:6px; }
+  button{
+    -webkit-appearance:none; appearance:none; border:1px solid rgba(120,200,255,.28);
+    background:rgba(10,24,40,.72); color:#bfe4ff; font:12px/1 inherit;
+    padding:9px 11px; border-radius:9px; min-height:38px; min-width:44px;
+  }
+  button:active{ background:rgba(40,110,170,.75); }
+  button.on{ background:rgba(45,130,200,.85); color:#fff; border-color:rgba(160,225,255,.6); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="view"></canvas>
+  <div id="topbar">
+    <div id="levels"></div>
+    <div id="meters">
+      <div class="wrap">
+        <div class="meter"><div id="progressFill"></div></div>
+        <div class="meter ink"><div id="inkFill"></div></div>
+      </div>
+      <div id="clock">0.0</div>
+    </div>
+  </div>
+  <div id="hud" class="hide"></div>
+  <div id="tools">
+    <div class="grp">
+      <button id="bDraw" class="on">Draw</button>
+      <button id="bErase">Erase</button>
+    </div>
+    <div class="grp"><button id="bPlay">&#9654;</button><button id="bReset">Reset</button></div>
+  </div>
+  <div id="target"></div>
+  <div id="win"><div id="winCard"><div id="winStars"></div><button id="bNext">&rsaquo;</button></div></div>
+</div>
+<script>
+"use strict";
+/* ============================================================================
+   FLUID 60 - a standalone 2D fluid feasibility gate.
+   Physics : Clavet-style double density relaxation (position based, 2 passes
+             over a neighbour list), velocity viscosity, hard wall + barrier
+             collision. CPU, typed arrays, no allocation per frame.
+   Render  : additive point-sprite density field -> thresholded metaball
+             composite with density-gradient normals, specular + rim.
+   No external assets. No network. Single file.
+   ==========================================================================*/
+
+const Q = new URLSearchParams(location.search);
+const NUM        = Math.max(200, parseInt(Q.get('n') || '2000', 10));
+const BENCH      = Q.get('bench') === '1';
+const BENCH_DUR  = parseFloat(Q.get('dur') || '60');
+const OUT_SCALE  = parseFloat(Q.get('scale') || '0.5');   // composite res / CSS px
+const DEN_SCALE  = parseFloat(Q.get('denscale') || '0.25');// density res / CSS px
+const RENDER     = (Q.get('render') || 'gl');             // 'gl' | 'cpu'
+const SHOW_HUD   = Q.get('hud') === '1' || !BENCH;
+const FIXED_DT   = 1 / 60;
+const GRAV       = parseFloat(Q.get('grav') || '900');  // px / s^2
+const NO_VIS     = Q.get('novis') === '1';
+const VISC       = parseFloat(Q.get('visc') || '0.40');
+const DEN_SCALE_U= parseFloat(Q.get('dsc') || '0');   // 0 = auto-calibrate
+const THRESH     = parseFloat(Q.get('th')  || '0.5');
+const NO_PRES    = Q.get('nopres') === '1';
+const CATCHUP    = Q.get('catchup') !== '0';  // 0 => exactly one physics step per frame
+const ITERS      = Math.max(1, parseInt(Q.get('iters') || '2', 10)); // relaxation iterations
+const MAXV       = 700;       // px / s   velocity clamp (stability guard)
+const MAXDISP    = 3.0;       // px / step positional correction clamp
+const LIFT       = parseFloat(Q.get('lift') || '0.34'); // surface line offset, in h
+
+const stage = document.getElementById('stage');
+const view  = document.getElementById('view');
+const hud   = document.getElementById('hud');
+const panel = document.getElementById('panel');
+const elWin = document.getElementById('win');
+const elWinStars = document.getElementById('winStars');
+const elNext = document.getElementById('bNext');
+const elProgress = document.getElementById('progressFill');
+const elInk = document.getElementById('inkFill');
+const elClock = document.getElementById('clock');
+const elLevels = document.getElementById('levels');
+const elTarget = document.getElementById('target');
+const elPlay = document.getElementById('bPlay');
+
+/* ---------------------------------------------------------------- geometry */
+let VW = 390, VH = 844;              // CSS px (world units)
+let DPR = 1;
+let outW = 195, outH = 422;          // composite pixels
+let denW = 98,  denH = 211;          // density field pixels
+
+
+/* ================================================================ levels
+   Five levels, barriers only. Each one adds exactly one idea and teaches it
+   without text: 1 ramp, 2 go around a wall, 3 funnel into a narrow slot,
+   4 bridge across a gap, 5 do all of it with less ink.
+   pool  = where the water starts (it rests on a static ledge)
+   target= the basin the water must reach
+   need  = fraction of the water that must end up inside the target
+   ink   = barrier length budget (px) for the ink star
+   par   = seconds for the time star
+   ======================================================================== */
+// Every level shares the same sealed basin with one notch at the bottom, so the
+// water always pours from the same place and the puzzle is what happens below.
+// Rects run past the left wall on purpose: a ledge that stops short lets water
+// leak round its end.
+const BASIN = [
+  [-30, 96, 102, 190],    // left block
+  [224, 96, 48, 190],     // right block
+  [-30, 258, 190, 30],    // floor, left of the notch
+  [192, 258, 80, 30],     // floor, right of the notch
+];
+const POOL = [74, 122, 156, 132];
+
+const LEVELS = [
+  { // 1 - one ramp: carry the pour across to the basin on the right
+    n: 1100, pool: POOL, walls: BASIN,
+    target: [280, 690, 88, 152],
+    cup: [[266, 686, 16, 158], [368, 686, 22, 158]],
+    need: 0.19, ink: 620, par: 26,
+  },
+  { // 2 - a wall stands directly under the pour and splits it
+    n: 1100, pool: POOL,
+    walls: BASIN.concat([[210, 380, 30, 250]]),
+    target: [300, 690, 80, 152],
+    cup: [[286, 686, 16, 158], [380, 686, 10, 158]],
+    need: 0.21, ink: 780, par: 32,
+  },
+  { // 3 - the basin is on the far side of the pour: carry it left
+    n: 1200, pool: POOL,
+    walls: BASIN.concat([[136, 500, 30, 120]]),
+    target: [56, 690, 62, 152],
+    cup: [[40, 686, 16, 158], [118, 686, 16, 158]],
+    need: 0.14, ink: 820, par: 34,
+  },
+  { // 4 - a shelf blocks the direct line to the right; go under it
+    n: 1200, pool: POOL,
+    walls: BASIN.concat([[236, 430, 160, 30]]),
+    target: [300, 690, 70, 152],
+    cup: [[286, 686, 16, 158], [370, 686, 20, 158]],
+    need: 0.21, ink: 900, par: 38,
+  },
+  { // 5 - shelf, wall and a tight far basin, on a smaller budget
+    n: 1250, pool: POOL,
+    walls: BASIN.concat([[240, 560, 30, 284]]),
+    target: [302, 690, 56, 152],
+    cup: [[288, 686, 16, 158], [358, 686, 32, 158]],
+    need: 0.20, ink: 700, par: 40,
+  },
+];
+
+let levelIndex = 0;
+let G = {
+  state: 'ready',       // 'ready' | 'play' | 'won'
+  collected: 0,
+  needCount: 0,
+  inkUsed: 0,
+  inkMax: 0,
+  startedAt: 0,
+  elapsed: 0,
+  holdTime: 0,
+  stars: 0,
+};
+const STARS_KEY = 'cascade-water-stars-v1';
+function loadStars() {
+  try { return JSON.parse(localStorage.getItem(STARS_KEY) || '[]'); } catch (e) { return []; }
+}
+function saveStars(a) {
+  try { localStorage.setItem(STARS_KEY, JSON.stringify(a)); } catch (e) {}
+}
+function level() { return LEVELS[levelIndex]; }
+
+/* ------------------------------------------------------------------ solver */
+const S = {
+  n: 0,
+  x: null, y: null, px: null, py: null, vx: null, vy: null,
+  dx: null, dy: null, rho: null, rhoNear: null, pres: null, presNear: null,
+  cell: null, sorted: null, cellStart: null, fill: null,
+  nbrStart: null, nbr: null, nbrCount: null,
+  h: 20, d: 8, rho0: 1, kStiff: 0, kNear: 0, invH: 0.05,
+  gw: 1, gh: 1, invCell: 0.05,
+};
+
+function allocFor(n) {
+  S.n = n;
+  S.x = new Float32Array(n); S.y = new Float32Array(n);
+  S.px = new Float32Array(n); S.py = new Float32Array(n);
+  S.vx = new Float32Array(n); S.vy = new Float32Array(n);
+  S.dx = new Float32Array(n); S.dy = new Float32Array(n);
+  S.rho = new Float32Array(n); S.rhoNear = new Float32Array(n);
+  S.pres = new Float32Array(n); S.presNear = new Float32Array(n);
+  S.cell = new Int32Array(n); S.sorted = new Int32Array(n);
+  S.hit = new Float32Array(n);      // impact energy per particle, set by collide()
+  S.nbrStart = new Int32Array(n + 1); S.nbrCount = new Int32Array(n);
+  S.nbr = new Int32Array(n * NBR_CAP_ALLOC); S.fillNbr = new Int32Array(n + 1);
+}
+
+/* Barrier strokes: flat segment list + a rasterised mask for the shader. */
+const barriers = { seg: [], dirty: true };
+const MAX_SEG = 220;
+
+function resetSim(keepBarriers) {
+  const savedSeg = keepBarriers ? barriers.seg.slice() : null;
+  const L = level();
+  const n = L.particles || L.n;
+  allocFor(n);
+
+  // Water starts as a lattice inside the level's pool rect. The lattice spacing
+  // (and therefore the interaction radius) is derived from that rect, so the
+  // solver self-calibrates for any particle count and pool size.
+  const [px0, py0, pw, ph] = L.pool;
+  const d = Math.sqrt((pw * ph) / n);
+  const h = d * 2.05;
+  const cols = Math.max(1, Math.floor(pw / d));
+  const rows = Math.max(1, Math.ceil(n / cols));
+  let i = 0;
+  for (let r = 0; r < rows && i < n; r++) {
+    for (let c = 0; c < cols && i < n; c++) {
+      S.x[i] = px0 + (c + 0.5) * d + (r & 1 ? d * 0.5 : 0);
+      S.y[i] = py0 + (r + 0.5) * d;
+      i++;
+    }
+  }
+  for (; i < n; i++) { S.x[i] = px0 + pw * 0.5; S.y[i] = py0 + ph * 0.5; }
+
+  S.px.set(S.x); S.py.set(S.y);
+  S.vx.fill(0); S.vy.fill(0);
+  S.h = h; S.invH = 1 / h; S.d = d;
+
+  S.invCell = 1 / h;
+  S.gw = Math.max(1, Math.ceil(VW * S.invCell));
+  S.gh = Math.max(1, Math.ceil(VH * S.invCell));
+  const cells = S.gw * S.gh;
+  S.cellStart = new Int32Array(cells + 1);
+  S.fill = new Int32Array(cells + 1);
+
+  S.rho0 = 1; S.rhoN0 = 1;
+  buildNeighbours();
+  const rds = new Float32Array(n), rns = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const xi = S.x[k], yi = S.y[k];
+    let rd = 0, rn = 0;
+    const a0 = S.nbrStart[k], b0 = a0 + S.nbrCount[k];
+    for (let m = a0; m < b0; m++) {
+      const j = S.nbr[m];
+      const rx = xi - S.x[j], ry = yi - S.y[j];
+      const r2 = rx * rx + ry * ry;
+      if (r2 >= h * h) continue;
+      const q = 1 - Math.sqrt(r2) / h;
+      rd += q * q; rn += q * q * q;
+    }
+    rds[k] = rd; rns[k] = rn;
+  }
+  rds.sort(); rns.sort();
+  const pct = 0.85;
+  S.rho0  = Math.max(1e-3, rds[Math.floor(pct * (n - 1))]);
+  S.rhoN0 = Math.max(1e-3, rns[Math.floor(pct * (n - 1))]);
+
+  const kMul  = parseFloat(Q.get('k')  || '6');
+  const knMul = parseFloat(Q.get('kn') || '0.35');
+  S.kStiff = d * kMul;
+  S.kNear  = d * knMul;
+
+  // static level geometry
+  S.walls = (L.walls || []).concat(L.cup || [])
+    .map(w => ({ x: w[0], y: w[1], w: w[2], h: w[3] }));
+
+  G.state = 'ready';
+  G.collected = 0;
+  G.needCount = Math.round(L.need * n);
+  G.inkUsed = 0;
+  G.inkMax = L.ink;              // threshold for the ink star
+  G.inkCap = L.ink * 1.7;        // hard stop, so drawing can never be unlimited
+  G.outOfInk = false;
+  G.startedAt = 0;
+  G.elapsed = 0;
+  G.holdTime = 0;
+  G.stars = 0;
+
+  if (elTarget) {
+    const t = L.target;
+    elTarget.style.left = (t[0] / VW * 100) + '%';
+    elTarget.style.top = (t[1] / VH * 100) + '%';
+    elTarget.style.width = (t[2] / VW * 100) + '%';
+    elTarget.style.height = (t[3] / VH * 100) + '%';
+  }
+
+  barriers.seg.length = 0;
+  if (savedSeg) for (let k = 0; k < savedSeg.length; k++) barriers.seg.push(savedSeg[k]);
+  barriers.dirty = true;
+  rebuildMask();
+  if (elPlay) elPlay.classList.remove('hide');
+  updateGameUI();
+}
+
+/* ------------------------------------------------------- spatial hash grid */
+const KERNEL_K = 1.30;      // density splat radius in units of h (smooths the field)
+const NBR_CAP = 64;         // hard per-particle neighbour cap (rest count ~16)
+const NBR_CAP_ALLOC = 64;   // per-particle slots reserved up front
+
+function buildNeighbours() {
+  const { n, x, y, invCell, gw, gh, cell, cellStart, fill, sorted,
+          nbr, nbrStart, nbrCount, h } = S;
+  const cells = gw * gh;
+
+  // 1. bucket particles by cell (counting sort)
+  cellStart.fill(0);
+  for (let i = 0; i < n; i++) {
+    let cx = (x[i] * invCell) | 0; if (cx < 0) cx = 0; else if (cx >= gw) cx = gw - 1;
+    let cy = (y[i] * invCell) | 0; if (cy < 0) cy = 0; else if (cy >= gh) cy = gh - 1;
+    const c = cy * gw + cx;
+    cell[i] = c;
+    cellStart[c + 1]++;
+  }
+  for (let c = 0; c < cells; c++) cellStart[c + 1] += cellStart[c];
+  fill.set(cellStart);
+  for (let i = 0; i < n; i++) sorted[fill[cell[i]]++] = i;
+
+  // 2. count neighbours per particle, then prefix-sum to fixed offsets.
+  //    A flat shared buffer with one global capacity silently starves whichever
+  //    particles are visited last once dense regions overflow it, which looks
+  //    exactly like a collapsing fluid. Per-particle slots cannot do that.
+  const h2 = h * h;
+  const cap = NBR_CAP;
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const c = cell[i];
+    const cy = (c / gw) | 0, cx = c - cy * gw;
+    const y0 = cy > 0 ? cy - 1 : 0, y1 = cy < gh - 1 ? cy + 1 : gh - 1;
+    const x0 = cx > 0 ? cx - 1 : 0, x1 = cx < gw - 1 ? cx + 1 : gw - 1;
+    const xi = x[i], yi = y[i];
+    let cnt = 0;
+    for (let gy = y0; gy <= y1 && cnt < cap; gy++) {
+      const row = gy * gw;
+      for (let gx = x0; gx <= x1 && cnt < cap; gx++) {
+        const cc = row + gx;
+        const e = cellStart[cc + 1];
+        for (let k = cellStart[cc]; k < e; k++) {
+          const j = sorted[k];
+          if (j === i) continue;
+          const rx = xi - x[j], ry = yi - y[j];
+          if (rx * rx + ry * ry >= h2) continue;
+          cnt++;
+          if (cnt >= cap) break;
+        }
+      }
+    }
+    nbrCount[i] = cnt;
+    nbrStart[i] = total;
+    total += cnt;
+  }
+  nbrStart[n] = total;
+
+  // 3. fill the exact slots
+  if (!S.nbr || S.nbr.length < total) {
+    S.nbr = new Int32Array(Math.max(total, n * 8));
+  }
+  const nb = S.nbr;
+  const cur = S.fillNbr || (S.fillNbr = new Int32Array(n + 1));
+  for (let i = 0; i < n; i++) cur[i] = nbrStart[i];
+  for (let i = 0; i < n; i++) {
+    const c = cell[i];
+    const cy = (c / gw) | 0, cx = c - cy * gw;
+    const y0 = cy > 0 ? cy - 1 : 0, y1 = cy < gh - 1 ? cy + 1 : gh - 1;
+    const x0 = cx > 0 ? cx - 1 : 0, x1 = cx < gw - 1 ? cx + 1 : gw - 1;
+    const xi = x[i], yi = y[i];
+    const end = nbrStart[i] + nbrCount[i];
+    for (let gy = y0; gy <= y1; gy++) {
+      const row = gy * gw;
+      for (let gx = x0; gx <= x1; gx++) {
+        const cc = row + gx;
+        const e = cellStart[cc + 1];
+        for (let k = cellStart[cc]; k < e; k++) {
+          const j = sorted[k];
+          if (j === i) continue;
+          const rx = xi - x[j], ry = yi - y[j];
+          if (rx * rx + ry * ry >= h2) continue;
+          if (cur[i] < end) nb[cur[i]++] = j;
+        }
+      }
+    }
+  }
+}
+
+/* ------------------------------------------------------------------- solve */
+const WATCH = Q.get('watch') === '1';
+window.__FIRSTNAN__ = null;
+let stepNo = 0;
+function chk(phase) {
+  if (!WATCH || window.__FIRSTNAN__) return;
+  for (let i = 0; i < S.n; i++) {
+    const bad = [];
+    if (!isFinite(S.x[i]) || !isFinite(S.y[i])) bad.push('pos');
+    if (!isFinite(S.vx[i]) || !isFinite(S.vy[i])) bad.push('vel');
+    if (!isFinite(S.dx[i]) || !isFinite(S.dy[i])) bad.push('disp');
+    if (!isFinite(S.pres[i])) bad.push('pres');
+    if (!isFinite(S.presNear[i])) bad.push('presNear');
+    if (!isFinite(S.rho[i])) bad.push('rho');
+    if (!isFinite(S.rhoNear[i])) bad.push('rhoNear');
+    if (bad.length) {
+      window.__FIRSTNAN__ = { phase, i, stepNo, bad: bad.join(','),
+        x: S.x[i], y: S.y[i], dx: S.dx[i], dy: S.dy[i],
+        pres: S.pres[i], presNear: S.presNear[i], rho: S.rho[i], rhoNear: S.rhoNear[i],
+        kStiff: S.kStiff, kNear: S.kNear, rho0: S.rho0, rhoN0: S.rhoN0 };
+      return;
+    }
+  }
+}
+
+function step(dt) {
+  stepNo++;
+  const { n, x, y, px, py, vx, vy, dx, dy, rho, rhoNear, pres, presNear,
+          nbrStart, nbrCount, invH, h, rho0, kStiff, kNear } = S;
+
+  // 1. integrate
+  const gdt = GRAV * dt;
+  for (let i = 0; i < n; i++) {
+    px[i] = x[i]; py[i] = y[i];
+    let vyi = vy[i] + gdt;
+    if (vyi > MAXV) vyi = MAXV; else if (vyi < -MAXV) vyi = -MAXV;
+    vy[i] = vyi;
+    let vxi = vx[i];
+    if (vxi > MAXV) vxi = MAXV; else if (vxi < -MAXV) vxi = -MAXV;
+    x[i] += vxi * dt;
+    y[i] += vyi * dt;
+  }
+
+  chk('afterIntegrate');
+  buildNeighbours();
+  const nbr = S.nbr;   // read AFTER the build; it may have grown
+
+  // 2-3. Double density relaxation: density pass + symmetric positional
+  //      correction. Running the pair more than once tightens incompressibility
+  //      (the clumpy "cauliflower" look) at a linear cost per iteration.
+  const invRho0 = 1 / rho0;
+  const invRn0 = 1 / S.rhoN0;
+  const h2 = h * h;
+  for (let it = 0; it < ITERS; it++) {
+  const invRho0 = 1 / rho0;
+  const invRn0 = 1 / S.rhoN0;
+  const h2 = h * h;
+  for (let i = 0; i < n; i++) {
+    let rd = 0, rn = 0;
+    const xi = x[i], yi = y[i];
+    const s = nbrStart[i], e = s + nbrCount[i];
+    for (let k = s; k < e; k++) {
+      const j = nbr[k];
+      const rx = xi - x[j], ry = yi - y[j];
+      const r2 = rx * rx + ry * ry;
+      if (r2 >= h2) continue;
+      const q = 1 - Math.sqrt(r2) * invH;
+      const q2 = q * q;
+      rd += q2;
+      rn += q2 * q;
+    }
+    rho[i] = rd;
+    rhoNear[i] = rn;
+    // Relative density error on both terms, so a relaxed lattice is an exact
+    // equilibrium (P = Pnear = 0). A raw near-density term is always repulsive.
+    const p = kStiff * (rd * invRho0 - 1);
+    const pn = kNear * (rn * invRn0 - 1);
+    pres[i] = p > 0 ? p : 0;
+    presNear[i] = pn > 0 ? pn : 0;
+  }
+
+  chk('afterDensity');
+    // pass B: symmetric positional correction
+
+    dx.fill(0); dy.fill(0);
+    for (let i = 0; i < n; i++) {
+      const xi = x[i], yi = y[i], Pi = pres[i], Pni = presNear[i];
+      const s = nbrStart[i], e = s + nbrCount[i];
+      let ax = 0, ay = 0;
+      for (let k = s; k < e; k++) {
+        const j = nbr[k];
+        const rx = x[j] - xi, ry = y[j] - yi;
+        const r2 = rx * rx + ry * ry;
+        if (r2 >= h2 || r2 < 1e-8) continue;
+        const r = Math.sqrt(r2);
+        const q = 1 - r * invH;
+        const mag = (Pi * q + Pni * q * q) / r;
+        const mx = rx * mag, my = ry * mag;
+        ax -= mx; ay -= my;
+        dx[j] += mx; dy[j] += my;
+      }
+      dx[i] += ax; dy[i] += ay;
+    }
+    for (let i = 0; i < n; i++) {
+      let ax = dx[i] * 0.5, ay = dy[i] * 0.5;
+      if (!(ax === ax) || !(ay === ay)) { ax = 0; ay = 0; }   // NaN guard
+      const m = ax * ax + ay * ay;
+      if (m > MAXDISP * MAXDISP) {
+        const sc = MAXDISP / Math.sqrt(m);
+        ax = ax === Infinity ? MAXDISP : ax * sc;
+        ay = ay === Infinity ? MAXDISP : ay * sc;
+      }
+      x[i] += ax; y[i] += ay;
+    }
+  }
+
+  chk('afterCorrection');
+  // 4. walls + barriers
+  collide();
+
+  chk('afterCollide');
+  // 5. velocity from position change
+  const invDt = 1 / dt;
+  for (let i = 0; i < n; i++) {
+    let nvx = (x[i] - px[i]) * invDt;
+    let nvy = (y[i] - py[i]) * invDt;
+    if (nvx > MAXV) nvx = MAXV; else if (nvx < -MAXV) nvx = -MAXV;
+    if (nvy > MAXV) nvy = MAXV; else if (nvy < -MAXV) nvy = -MAXV;
+    vx[i] = nvx; vy[i] = nvy;
+  }
+
+  chk('afterVelocity');
+  // 6. viscosity
+  if (!NO_VIS) applyViscosity(dt);
+  chk('afterViscosity');
+}
+
+function collide() {
+  const { n, x, y, vx, vy, px, py } = S;
+  const rad = S.d * 0.5;
+  const L = rad, R = VW - rad, T = rad, B = VH - rad;
+  for (let i = 0; i < n; i++) {
+    let xi = x[i], yi = y[i];
+    if (xi < L) { xi = L; if (vx[i] < 0) vx[i] *= -0.1; }
+    else if (xi > R) { xi = R; if (vx[i] > 0) vx[i] *= -0.1; }
+    if (yi < T) { yi = T; if (vy[i] < 0) vy[i] *= -0.1; }
+    else if (yi > B) { yi = B; if (vy[i] > 0) vy[i] *= -0.1; }
+    x[i] = xi; y[i] = yi;
+  }
+  // static level geometry
+  const wl = S.walls;
+  if (wl) {
+    for (let wi = 0; wi < wl.length; wi++) {
+      const w = wl[wi];
+      const x0 = w.x, y0 = w.y, x1 = w.x + w.w, y1 = w.y + w.h;
+      const mx0 = x0 - rad, mx1 = x1 + rad, my0 = y0 - rad, my1 = y1 + rad;
+      for (let i = 0; i < n; i++) {
+        const xi = x[i], yi = y[i];
+        if (xi < mx0 || xi > mx1 || yi < my0 || yi > my1) continue;
+        const cx = xi < x0 ? x0 : (xi > x1 ? x1 : xi);
+        const cy = yi < y0 ? y0 : (yi > y1 ? y1 : yi);
+        let nx = xi - cx, ny = yi - cy;
+        const d2 = nx * nx + ny * ny;
+        if (d2 >= rad * rad) continue;
+        if (d2 < 1e-9) {
+          const dl = xi - x0, dr = x1 - xi, du = yi - y0, dd = y1 - yi;
+          const m = Math.min(dl, dr, du, dd);
+          if (m === dl) { nx = -1; ny = 0; }
+          else if (m === dr) { nx = 1; ny = 0; }
+          else if (m === du) { nx = 0; ny = -1; }
+          else { nx = 0; ny = 1; }
+          x[i] += nx * (m + rad); y[i] += ny * (m + rad);
+        } else {
+          const dd2 = Math.sqrt(d2);
+          nx /= dd2; ny /= dd2;
+          const push = rad - dd2;
+          x[i] += nx * push; y[i] += ny * push;
+        }
+        const vn = vx[i] * nx + vy[i] * ny;
+        if (vn < 0) { vx[i] -= vn * nx * 1.05; vy[i] -= vn * ny * 1.05; }
+        // impact energy for the foam pass (never fed back into the solver)
+        if (vn < -60) { const im = -vn * 0.0028; if (im > S.hit[i]) S.hit[i] = im > 1 ? 1 : im; }
+      }
+    }
+  }
+
+  const segs = barriers.seg;
+  if (!segs.length) return;
+  const br = Math.max(5.5, S.d * 1.1);
+  for (let s = 0; s < segs.length; s += 4) {
+    const ax0 = segs[s], ay0 = segs[s + 1], bx = segs[s + 2], by = segs[s + 3];
+    const minx = Math.min(ax0, bx) - br, maxx = Math.max(ax0, bx) + br;
+    const miny = Math.min(ay0, by) - br, maxy = Math.max(ay0, by) + br;
+    const ex = bx - ax0, ey = by - ay0;
+    const elen2 = ex * ex + ey * ey || 1e-6;
+    for (let i = 0; i < n; i++) {
+      const xi = x[i], yi = y[i];
+      if (xi < minx || xi > maxx || yi < miny || yi > maxy) continue;
+      // Sweep the path travelled this step so a fast particle cannot jump the
+      // stroke between two frames.
+      const mx = xi - px[i], my = yi - py[i];
+      const mv2 = mx * mx + my * my;
+      const subs = mv2 > br * br ? Math.min(8, Math.ceil(Math.sqrt(mv2) / br)) : 1;
+      for (let k2 = 1; k2 <= subs; k2++) {
+        const tt0 = k2 / subs;
+        const sx = px[i] + mx * tt0, sy = py[i] + my * tt0;
+        let t = ((sx - ax0) * ex + (sy - ay0) * ey) / elen2;
+        if (t < 0) t = 0; else if (t > 1) t = 1;
+        const cx = ax0 + ex * t, cy = ay0 + ey * t;
+        let nx = sx - cx, ny = sy - cy;
+        const d2 = nx * nx + ny * ny;
+        if (d2 >= br * br || d2 < 1e-9) continue;
+        const dd = Math.sqrt(d2);
+        nx /= dd; ny /= dd;
+        x[i] = cx + nx * br; y[i] = cy + ny * br;
+        const vn = vx[i] * nx + vy[i] * ny;
+        if (vn < 0) { vx[i] -= vn * nx * 1.05; vy[i] -= vn * ny * 1.05; }
+        if (vn < -60) { const im = -vn * 0.0028; if (im > S.hit[i]) S.hit[i] = im > 1 ? 1 : im; }
+        break;
+      }
+    }
+  }
+}
+
+function applyViscosity(dt) {
+  // XSPH: the correction is a normalised weighted average of neighbour
+  // velocities, so it is a convex combination and cannot overshoot. Clavet's
+  // quadratic impulse form has no such bound and detonates once relative
+  // velocities get large.
+  const { n, x, y, vx, vy, nbr, nbrStart, nbrCount, h, invH } = S;
+  const EPS = VISC;
+  const h2 = h * h;
+  for (let i = 0; i < n; i++) {
+    const xi = x[i], yi = y[i], vxi = vx[i], vyi = vy[i];
+    const s0 = nbrStart[i], e = s0 + nbrCount[i];
+    let dvx = 0, dvy = 0, wsum = 0;
+    for (let k = s0; k < e; k++) {
+      const j = nbr[k];
+      const rx = x[j] - xi, ry = y[j] - yi;
+      const r2 = rx * rx + ry * ry;
+      if (r2 >= h2) continue;
+      const q = 1 - Math.sqrt(r2) * invH;
+      const w = q * q;
+      wsum += w;
+      dvx += (vx[j] - vxi) * w;
+      dvy += (vy[j] - vyi) * w;
+    }
+    if (wsum > 1e-6) {
+      const inv = EPS / wsum;
+      vx[i] = vxi + dvx * inv;
+      vy[i] = vyi + dvy * inv;
+    }
+  }
+}
+
+/* ============================================================== rendering */
+let gl = null, cpuCtx = null, cpuImg = null, cpuBuf = null;
+let denTex = null, maskTex = null, progDen = null, progComp = null;
+let posBuf = null, vaoDen = null, vaoComp = null, posScratch = null;
+let maskCanvas = null, maskCtx = null;
+let densityF32 = null;
+
+/* ---------------------------------------------------- water look-ahead fields
+   Two small CPU fields, rebuilt once per rendered frame from the particle
+   positions. They cost one pass over the particles (plus one over the foam
+   grid) and give the composite shader the things a density field cannot:
+   where the free surface is in each column, how deep a pixel sits under it,
+   and where water is breaking. Nothing here feeds back into the solver. */
+const WF = {
+  cols: 0, surf: null, bott: null, smooth: null,   // per screen column (CSS px)
+  fw: 0, fh: 0, foam: null, foam8: null,           // half-res foam grid
+  surfTex: null, foamTex: null,
+};
+
+function allocWaterFields() {
+  WF.cols = Math.max(8, denW);
+  WF.surf = new Float32Array(WF.cols);
+  WF.bott = new Float32Array(WF.cols);
+  WF.smooth = new Float32Array(WF.cols);
+  WF.smoothB = new Float32Array(WF.cols);
+  WF.valid = new Uint8Array(WF.cols);
+  WF.fw = Math.max(8, Math.ceil(outW / 3));
+  WF.fh = Math.max(8, Math.ceil(outH / 3));
+  WF.foam = new Float32Array(WF.fw * WF.fh);
+  WF.foam8 = new Uint8Array(WF.fw * WF.fh);
+  WF.surf.fill(9999); WF.bott.fill(-1); WF.smooth.fill(9999); WF.smoothB.fill(0);
+  WF.foam.fill(0); WF.foamOn = false; WF.needUpload = true;
+}
+
+function updateWaterFields() {
+  const { n, x, y, vx, vy, hit } = S;
+  const cols = WF.cols, surf = WF.surf, bott = WF.bott, sm = WF.smooth, smB = WF.smoothB, valid = WF.valid;
+  const kx = cols / VW;
+  surf.fill(9999); bott.fill(-1); valid.fill(0);
+  for (let i = 0; i < n; i++) {
+    let c = (x[i] * kx) | 0;
+    if (c < 0) c = 0; else if (c >= cols) c = cols - 1;
+    const yi = y[i];
+    if (yi < surf[c]) surf[c] = yi;
+    if (yi > bott[c]) bott[c] = yi;
+    valid[c] = 1;
+  }
+  // nearest-valid fill on both edges, so no column is ever half-filled (a
+  // half-filled column would read as a thin jet and stripe the body)
+  let lt = -1, lb = -1;
+  for (let c = 0; c < cols; c++) {
+    if (valid[c]) { lt = surf[c]; lb = bott[c]; }
+    else if (lt >= 0) { surf[c] = lt; bott[c] = lb; }
+  }
+  lt = -1; lb = -1;
+  for (let c = cols - 1; c >= 0; c--) {
+    if (valid[c]) { lt = surf[c]; lb = bott[c]; }
+    else if (lt >= 0) { surf[c] = lt; bott[c] = lb; }
+  }
+  // soften: three 1-2-1 passes each, so the particle lattice does not print through
+  blur3(sm, surf, cols); blur3(sm, sm, cols); blur3(sm, sm, cols);
+  blur3(smB, bott, cols); blur3(smB, smB, cols); blur3(smB, smB, cols);
+
+  // ---- foam: splat where water breaks on something, then let it decay.
+  // The whole decay pass is skipped while the field is empty, so a level at
+  // rest costs nothing.
+  const fw = WF.fw, fh = WF.fh, foam = WF.foam, f8 = WF.foam8;
+  const fkx = fw / VW, fky = fh / VH;
+  let anySplat = false;
+  for (let i = 0; i < n; i++) {
+    let a = hit[i] * 0.5;
+    hit[i] = 0;
+    // fast water skimming along a solid breaks too (the notch lips, a barrier
+    // it pours over). Tested here, in the look pass, so the solver pays nothing.
+    const sp2 = vx[i] * vx[i] + vy[i] * vy[i];
+    if (sp2 > 48400 && nearSolid(x[i], y[i], 9)) {
+      const im = (Math.sqrt(sp2) - 220) / 760;
+      if (im > a) a = im;
+    }
+    if (a < 0.22) continue;
+    if (a > 0.55) a = 0.55;
+    anySplat = true;
+    const px = x[i] * fkx - 0.5, py = y[i] * fky - 0.5;
+    const bx = px | 0, by = py | 0;
+    const tx = px - bx, ty = py - by;
+    for (let oy = 0; oy < 2; oy++) {
+      const gy = by + oy;
+      if (gy < 0 || gy >= fh) continue;
+      const wy = oy === 0 ? 1 - ty : ty;
+      for (let ox = 0; ox < 2; ox++) {
+        const gx = bx + ox;
+        if (gx < 0 || gx >= fw) continue;
+        const wx = ox === 0 ? 1 - tx : tx;
+        const k = gy * fw + gx;
+        const v = foam[k] + a * wx * wy * 1.25;
+        foam[k] = v > 1.6 ? 1.6 : v;
+      }
+    }
+  }
+  if (anySplat || WF.foamOn) {
+    const DECAY = 0.87;
+    let mx = 0;
+    for (let k = 0, m = foam.length; k < m; k++) {
+      const v = foam[k] * DECAY;
+      foam[k] = v;
+      if (v > mx) mx = v;
+      f8[k] = v > 1 ? 255 : (v * 255) | 0;
+    }
+    WF.foamOn = mx > 0.004;
+    WF.needUpload = true;
+  }
+}
+
+function nearSolid(xi, yi, pad) {
+  const wl = S.walls;
+  if (wl) {
+    for (let w = 0; w < wl.length; w++) {
+      const q = wl[w];
+      if (xi > q.x - pad && xi < q.x + q.w + pad && yi > q.y - pad && yi < q.y + q.h + pad) return true;
+    }
+  }
+  const segs = barriers.seg;
+  const p2 = pad * pad;
+  for (let s = 0; s < segs.length; s += 4) {
+    const ax = segs[s], ay = segs[s + 1], bx = segs[s + 2], by = segs[s + 3];
+    if (xi < Math.min(ax, bx) - pad || xi > Math.max(ax, bx) + pad) continue;
+    if (yi < Math.min(ay, by) - pad || yi > Math.max(ay, by) + pad) continue;
+    const ex = bx - ax, ey = by - ay;
+    const el = ex * ex + ey * ey || 1e-6;
+    let t = ((xi - ax) * ex + (yi - ay) * ey) / el;
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    const dx = xi - (ax + ex * t), dy = yi - (ay + ey * t);
+    if (dx * dx + dy * dy < p2) return true;
+  }
+  return false;
+}
+
+function blur3(dst, src, cols) {
+  dst[0] = src[0]; dst[cols - 1] = src[cols - 1];
+  for (let c = 1; c < cols - 1; c++) dst[c] = (src[c - 1] + src[c] * 2 + src[c + 1]) * 0.25;
+}
+
+function setupRenderer() {
+  view.width = outW; view.height = outH;
+  view.style.width = '100%'; view.style.height = '100%';
+  allocWaterFields();
+
+  densityF32 = new Float32Array(denW * denH);
+  maskCanvas = document.createElement('canvas');
+  maskCanvas.width = outW; maskCanvas.height = outH;
+  maskCtx = maskCanvas.getContext('2d', { willReadFrequently: false });
+
+  if (RENDER === 'cpu') { setupCpu(); return; }
+
+  gl = view.getContext('webgl2', {
+    antialias: false, alpha: false, depth: false, stencil: false,
+    powerPreference: 'high-performance', preserveDrawingBuffer: false,
+    desynchronized: true,
+  });
+  if (!gl) { setupCpu(); return; }
+
+  // float density target when the platform allows it, else 8-bit fallback
+  const hasFloat = !!gl.getExtension('EXT_color_buffer_float');
+  const denInternal = hasFloat ? gl.R16F : gl.R8;
+  const denType = hasFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+
+  denTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, denTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, denInternal, denW, denH, 0, gl.RED, denType, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  maskTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, maskTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, outW, outH, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  progDen = makeProgram(DEN_VS, DEN_FS);
+  progComp = makeProgram(COMP_VS, COMP_FS);
+
+  // per-frame look fields: R = column surface y, G = column bottom y
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);   // foam rows are not 4-byte aligned
+  WF.surfTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, WF.surfTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, WF.cols, 1, 0, gl.RG, gl.FLOAT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  WF.foamTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, WF.foamTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, WF.fw, WF.fh, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  posBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  const maxN = LEVELS.reduce((m, l) => Math.max(m, l.n), 1);
+  gl.bufferData(gl.ARRAY_BUFFER, maxN * 8, gl.DYNAMIC_DRAW);
+  posScratch = new Float32Array(maxN * 2);
+
+  vaoDen = gl.createVertexArray();
+  gl.bindVertexArray(vaoDen);
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  vaoComp = gl.createVertexArray();
+}
+
+function setupCpu() {
+  gl = null;
+  view.width = outW; view.height = outH;
+  cpuCtx = view.getContext('2d', { alpha: false, desynchronized: true });
+  cpuImg = cpuCtx.createImageData(outW, outH);
+  cpuBuf = new Uint32Array(cpuImg.data.buffer);
+  densityF32 = new Float32Array(denW * denH);
+}
+
+function makeProgram(vsSrc, fsSrc) {
+  const vs = compile(gl.VERTEX_SHADER, vsSrc);
+  const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+  const p = gl.createProgram();
+  gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    throw new Error('link: ' + gl.getProgramInfoLog(p));
+  }
+  return p;
+}
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    throw new Error('shader: ' + gl.getShaderInfoLog(s));
+  }
+  return s;
+}
+
+const DEN_VS = `#version 300 es
+in vec2 aPos;
+uniform vec2 uWorld;
+uniform float uSize;
+void main(){
+  vec2 p = aPos / uWorld;
+  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+  gl_PointSize = uSize;
+}`;
+
+const DEN_FS = `#version 300 es
+precision highp float;
+uniform float uScale;
+out vec4 o;
+void main(){
+  vec2 d = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(d, d);
+  if (r2 > 1.0) discard;
+  float w = 1.0 - r2;
+  w = w * w * w;
+  o = vec4(w * uScale, 0.0, 0.0, 1.0);
+}`;
+
+const COMP_VS = `#version 300 es
+in vec2 aPos;
+void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+const COMP_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uDen;
+uniform sampler2D uMask;
+uniform sampler2D uSurf;
+uniform sampler2D uFoam;
+uniform vec2 uRes;
+uniform vec2 uTexel;
+uniform vec2 uWorld;
+uniform float uThresh;
+uniform float uGrad;
+uniform float uTime;
+uniform float uCols;
+uniform float uLift;
+out vec4 o;
+
+float D(vec2 uv){ return texture(uDen, uv).r; }
+
+void main(){
+  vec2 uv = gl_FragCoord.xy / uRes;
+  float m = texture(uMask, uv).r;
+
+  // ---- background: deep tank gradient + soft vignette
+  vec3 bg = mix(vec3(0.016,0.031,0.055), vec3(0.035,0.070,0.115), uv.y);
+  vec2 vv = (uv - 0.5) * vec2(1.05, 1.0);
+  bg *= 1.0 - 0.55 * dot(vv, vv);
+
+  float d = D(uv);
+  float surf = smoothstep(uThresh - 0.045, uThresh + 0.045, d);
+  vec3 col = bg;
+
+  // air: skip all the water work, it is most of the screen
+  if (surf > 0.002) {
+    float wx = uv.x * uWorld.x;
+    float wy = (1.0 - uv.y) * uWorld.y;        // world px, 0 at the top
+
+    float dx = D(uv + vec2(uTexel.x, 0.0)) - D(uv - vec2(uTexel.x, 0.0));
+    float dy = D(uv + vec2(0.0, uTexel.y)) - D(uv - vec2(0.0, uTexel.y));
+    vec3 N = normalize(vec3(-dx * uGrad, -dy * uGrad, 1.0));
+    float hgt = clamp((d - uThresh) * 2.6, 0.0, 1.0);
+
+    // ---- free-surface column data (world px, one entry per screen column)
+    float cxf = uv.x * uCols - 0.5;
+    float f0 = floor(cxf);
+    int c0 = int(clamp(f0, 0.0, uCols - 1.0));
+    int c1 = int(clamp(f0 + 1.0, 0.0, uCols - 1.0));
+    vec2 s0 = texelFetch(uSurf, ivec2(c0, 0), 0).rg;
+    vec2 s1 = texelFetch(uSurf, ivec2(c1, 0), 0).rg;
+    float ft = clamp(cxf - f0, 0.0, 1.0);
+    float topY = mix(s0.x, s1.x, ft) - uLift;
+    float botY = mix(s0.y, s1.y, ft);
+    float hasCol = step(topY, uWorld.y - 1.0);
+
+    float thick = max(6.0, botY - topY);
+    // refraction-style offset: the depth contour is pushed by the local normal,
+    // so the interior is not a flat fill
+    float below = wy - topY + N.y * 9.0;
+    float depth = clamp(below / max(26.0, thick), 0.0, 1.0);
+    float bodyness = smoothstep(12.0, 66.0, thick);  // thin jets stay bright
+    float dd = mix(hgt * 0.5, depth, bodyness);
+
+    // ---- depth shading: light where it meets air, dark at the bottom
+    vec3 deepC = vec3(0.075, 0.285, 0.520);
+    vec3 midC  = vec3(0.130, 0.450, 0.720);
+    vec3 shalC = vec3(0.255, 0.680, 0.950);
+    vec3 water = mix(shalC, midC, smoothstep(0.0, 0.66, dd));
+    water = mix(water, deepC, smoothstep(0.58, 1.12, dd));
+    // light bouncing off the tank floor, so the body has a bottom
+    float glow = exp(-max(0.0, botY - wy) * 0.075) * hasCol;
+    water += vec3(0.05, 0.13, 0.19) * glow * (0.35 + 0.65 * bodyness);
+
+    // ---- lighting from the density-gradient normal
+    vec3 L = normalize(vec3(-0.42, 0.62, 0.66));
+    float diff = clamp(dot(N, L), 0.0, 1.0);
+    float spec = pow(clamp(dot(N, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0, 1.0), 42.0);
+    float rim  = pow(1.0 - clamp(N.z, 0.0, 1.0), 2.2);
+    water *= 0.52 + 0.78 * diff;
+    water += vec3(0.55, 0.82, 1.0) * spec * 0.30;
+    water += vec3(0.28, 0.60, 0.95) * rim * 0.30;
+
+    // ---- caustic wash: light enters at the top, so it dies with depth
+    float caus = sin(wx * 0.081 + wy * 0.044 + uTime * 0.62)
+               * sin(wx * 0.031 - wy * 0.067 - uTime * 0.44 + 1.3);
+    water += vec3(0.10, 0.24, 0.34) * max(0.0, caus) * smoothstep(0.85, 0.12, dd) * 0.75;
+
+    // ---- foam from impacts, plus a lighter rim where the liquid is pressed
+    // against something solid
+    float fm = texture(uFoam, uv).r;
+    fm = smoothstep(0.34, 0.95, fm) * surf;
+    vec2 mo = 2.0 / uRes;
+    float prox = max(max(texture(uMask, uv + vec2(mo.x, 0.0)).r, texture(uMask, uv - vec2(mo.x, 0.0)).r),
+                     max(texture(uMask, uv + vec2(0.0, mo.y)).r, texture(uMask, uv - vec2(0.0, mo.y)).r));
+    water = mix(water, vec3(0.74, 0.90, 1.0), clamp(fm * 0.62 + prox * surf * 0.24, 0.0, 0.85));
+
+    col = mix(bg, water, surf);
+
+    // ---- meniscus: a bright line where water meets air, plus two glints that
+    // ride the real surface height, drawn on top so the soft silhouette edge
+    // cannot wash them out
+    float band  = exp(-abs(below) * 0.85) * surf * hasCol;
+    float bandW = exp(-abs(below) * 0.30) * surf * hasCol;
+    float slope = (s1.x - s0.x) / max(1.0, uWorld.x / uCols);
+    float rip = 0.72 + 0.28 * sin(wx * 0.105 + uTime * 2.3 + topY * 0.02);
+    float g1 = pow(max(0.0, sin(wx * 0.041 - uTime * 1.05 + 1.9)), 20.0);
+    float g2 = pow(max(0.0, sin(wx * 0.027 + uTime * 0.77 + 4.3)), 30.0);
+    col += vec3(0.66, 0.90, 1.0) * band * 0.72 * rip;
+    col += vec3(0.95, 0.99, 1.0) * (g1 + g2 * 0.75) * bandW * 0.85;
+    col += vec3(0.26, 0.48, 0.66) * band * clamp(abs(slope) * 0.05, 0.0, 0.55);
+  }
+
+  // barrier mask on top
+  vec3 stone = vec3(0.62, 0.70, 0.80);
+  float edge = smoothstep(0.25, 0.75, m);
+  col = mix(col, stone, edge);
+
+  // dither to break up 8-bit banding in the flat body
+  float n = fract(sin(dot(gl_FragCoord.xy + uTime * 31.0, vec2(12.9898, 78.233))) * 43758.5453);
+  col += (n - 0.5) * 0.016;
+
+  o = vec4(col, 1.0);
+}
+`;
+
+function uploadMask() {
+  if (!maskCanvas) return;
+  if (gl) {
+    gl.bindTexture(gl.TEXTURE_2D, maskTex);
+    // The density field is built with world y=0 at the top of the texture, but
+    // the composite samples with uv.y=0 at the bottom, so the mask has to be
+    // uploaded flipped or every wall draws at the mirror of where it collides.
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, maskCanvas);
+  }
+  barriers.dirty = false;
+}
+
+function rebuildMask() {
+  if (!maskCtx) return;
+  const sx = outW / VW, sy = outH / VH;
+  maskCtx.setTransform(1, 0, 0, 1, 0, 0);
+  maskCtx.clearRect(0, 0, outW, outH);
+  maskCtx.setTransform(sx, 0, 0, sy, 0, 0);
+  maskCtx.fillStyle = '#fff';
+  const walls = S.walls || [];
+  for (let w = 0; w < walls.length; w++) {
+    maskCtx.fillRect(walls[w].x, walls[w].y, walls[w].w, walls[w].h);
+  }
+  maskCtx.strokeStyle = '#fff';
+  maskCtx.lineCap = 'round';
+  maskCtx.lineJoin = 'round';
+  maskCtx.lineWidth = Math.max(9, S.d * 2.2);
+  const segs = barriers.seg;
+  for (let s = 0; s < segs.length; s += 4) {
+    maskCtx.beginPath();
+    maskCtx.moveTo(segs[s], segs[s + 1]);
+    maskCtx.lineTo(segs[s + 2], segs[s + 3]);
+    maskCtx.stroke();
+  }
+  barriers.dirty = true;
+  uploadMask();
+}
+
+/* density field splat for the CPU renderer */
+function buildDensityCpu() {
+  const { n, x, y } = S;
+  const f = densityF32;
+  f.fill(0);
+  const sx = denW / VW, sy = denH / VH;
+  const rad = (S.h * 0.78) * Math.min(sx, sy);
+  const invRad = 1 / rad;
+  const r2max = rad * rad;
+  for (let i = 0; i < n; i++) {
+    const cx = x[i] * sx, cy = y[i] * sy;
+    const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(denW - 1, Math.ceil(cx + rad));
+    const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(denH - 1, Math.ceil(cy + rad));
+    for (let gy = y0; gy <= y1; gy++) {
+      const ddy = gy + 0.5 - cy;
+      const row = gy * denW;
+      for (let gx = x0; gx <= x1; gx++) {
+        const ddx = gx + 0.5 - cx;
+        const r2 = ddx * ddx + ddy * ddy;
+        if (r2 >= r2max) continue;
+        const w = 1 - r2 / r2max;
+        f[row + gx] += w * w * w;
+      }
+    }
+  }
+}
+
+function renderCpu(time) {
+  buildDensityCpu();
+  const f = densityF32;
+  const buf = cpuBuf;
+  const px = outW / denW, py = outH / denH;
+  const THRESH = 0.62;
+  for (let oy = 0; oy < outH; oy++) {
+    const gyf = (oy + 0.5) / py - 0.5;
+    const gy0 = Math.max(0, Math.min(denH - 1, Math.round(gyf)));
+    const gy1 = Math.max(0, Math.min(denH - 1, Math.round(gyf) - 1));
+    const gy2 = Math.max(0, Math.min(denH - 1, Math.round(gyf) + 1));
+    const rowO = oy * outW;
+    for (let ox = 0; ox < outW; ox++) {
+      const gxf = (ox + 0.5) / px - 0.5;
+      const gx0 = Math.max(0, Math.min(denW - 1, Math.round(gxf)));
+      const d = f[gy0 * denW + gx0];
+      const dx = f[gy0 * denW + Math.max(0, gx0 + 1)] - f[gy0 * denW + Math.max(0, gx0 - 1)];
+      const dy = f[gy2 * denW + gx0] - f[gy1 * denW + gx0];
+      let r = 8, g = 16, b = 28;
+      const t = (d - THRESH) / 0.11 + 0.5;
+      if (t > 0) {
+        const surf = t > 1 ? 1 : t;
+        const hgt = Math.max(0, Math.min(1, (d - THRESH) * 2.6));
+        const nl = 1 / Math.sqrt(dx * dx * 900 + dy * dy * 900 + 1);
+        const nz = nl;
+        const nx = -dx * 30 * nl, ny = -dy * 30 * nl;
+        const diff = Math.max(0, nx * -0.42 + ny * 0.62 + nz * 0.66);
+        const spec = Math.pow(Math.max(0, nz * 0.82 + 0.18), 42) * 200;
+        const wr = (8 + (46 - 8) * hgt) * (0.5 + 0.85 * diff) + spec * 0.55;
+        const wg = (48 + (143 - 48) * hgt) * (0.5 + 0.85 * diff) + spec * 0.82;
+        const wb = (102 + (214 - 102) * hgt) * (0.5 + 0.85 * diff) + spec;
+        r = r + (wr - r) * surf; g = g + (wg - g) * surf; b = b + (wb - b) * surf;
+      }
+      const ri = r < 0 ? 0 : r > 255 ? 255 : r;
+      const gi = g < 0 ? 0 : g > 255 ? 255 : g;
+      const bi = b < 0 ? 0 : b > 255 ? 255 : b;
+      buf[rowO + ox] = 0xff000000 | (bi << 16) | (gi << 8) | ri;
+    }
+  }
+  cpuCtx.putImageData(cpuImg, 0, 0);
+}
+
+function renderGl(time) {
+  const { n, x, y } = S;
+
+  // ---- per-frame look fields (surface column / foam), then their textures
+  updateWaterFields();
+  const sb = WF.packed || (WF.packed = new Float32Array(WF.cols * 2));
+  for (let c = 0; c < WF.cols; c++) { sb[c * 2] = WF.smooth[c]; sb[c * 2 + 1] = WF.smoothB[c]; }
+  gl.bindTexture(gl.TEXTURE_2D, WF.surfTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WF.cols, 1, gl.RG, gl.FLOAT, sb);
+  if (WF.needUpload) {
+    gl.bindTexture(gl.TEXTURE_2D, WF.foamTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WF.fw, WF.fh, gl.RED, gl.UNSIGNED_BYTE, WF.foam8);
+    WF.needUpload = false;
+  }
+
+  // ---- density pass (additive point sprites into denW x denH)
+  const f32 = posScratch && posScratch.length >= n * 2 ? posScratch : (posScratch = new Float32Array(n * 2));
+  for (let i = 0; i < n; i++) { f32[i * 2] = x[i]; f32[i * 2 + 1] = y[i]; }
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, f32);
+
+  gl.disable(gl.BLEND);
+  gl.viewport(0, 0, denW, denH);
+  gl.useProgram(progDen);
+  gl.bindVertexArray(vaoDen);
+  gl.uniform2f(gl.getUniformLocation(progDen, 'uWorld'), VW, VH);
+  const radDen = Math.max(2.0, S.h * KERNEL_K * (denW / VW));
+  gl.uniform1f(gl.getUniformLocation(progDen, 'uSize'), radDen * 2.0);
+  gl.uniform1f(gl.getUniformLocation(progDen, 'uScale'), denScaleU);
+  gl.bindTexture(gl.TEXTURE_2D, denTex);
+  // render-to-texture via a small FBO created lazily
+  gl.bindFramebuffer(gl.FRAMEBUFFER, denFbo);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.drawArrays(gl.POINTS, 0, n);
+  gl.disable(gl.BLEND);
+
+  // ---- composite pass
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, outW, outH);
+  gl.useProgram(progComp);
+  gl.bindVertexArray(vaoComp);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, denTex);
+  gl.uniform1i(gl.getUniformLocation(progComp, 'uDen'), 0);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, maskTex);
+  gl.uniform1i(gl.getUniformLocation(progComp, 'uMask'), 1);
+  gl.activeTexture(gl.TEXTURE2);
+  gl.bindTexture(gl.TEXTURE_2D, WF.surfTex);
+  gl.uniform1i(gl.getUniformLocation(progComp, 'uSurf'), 2);
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D, WF.foamTex);
+  gl.uniform1i(gl.getUniformLocation(progComp, 'uFoam'), 3);
+  gl.uniform2f(gl.getUniformLocation(progComp, 'uWorld'), VW, VH);
+  gl.uniform1f(gl.getUniformLocation(progComp, 'uCols'), WF.cols);
+  gl.uniform1f(gl.getUniformLocation(progComp, 'uLift'), S.h * LIFT);
+  gl.uniform2f(gl.getUniformLocation(progComp, 'uRes'), outW, outH);
+  gl.uniform2f(gl.getUniformLocation(progComp, 'uTexel'), 1 / denW, 1 / denH);
+  gl.uniform1f(gl.getUniformLocation(progComp, 'uThresh'), THRESH);
+  gl.uniform1f(gl.getUniformLocation(progComp, 'uGrad'), 2.15);
+  gl.uniform1f(gl.getUniformLocation(progComp, 'uTime'), time * 0.001);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+  gl.bindVertexArray(null);
+}
+
+let denFbo = null;
+// Density gain: chosen so one point sprite's peak contribution times the
+// number of overlapping particles in a rest lattice lands near 1.0.
+let denScaleU = DEN_SCALE_U;
+function calibrateDensity() {
+  if (DEN_SCALE_U > 0) { denScaleU = DEN_SCALE_U; return; }
+  const radDen = Math.max(2.0, S.h * KERNEL_K * (denW / VW));
+  const spacingDen = S.d * (denW / VW);
+  const overlap = (Math.PI * radDen * radDen) / (spacingDen * spacingDen);
+  const peak = Math.max(1e-3, overlap * 0.25);
+  denScaleU = 1.0 / peak;
+}
+
+/* ============================================================== main loop */
+let running = true, acc = 0, lastT = 0;
+let frameCount = 0, hudTimer = 0, fpsWindow = 0, fpsFrames = 0;
+
+const MET = {
+  frames: [],          // frame delta ms
+  phys: 0, rend: 0,    // accumulated ms
+  tFirstFrame: -1,     // ms since navigation start
+  tFirstInteractive: -1,
+  startedAt: -1,
+  nan: 0,
+  steps: 0,
+  benchActive: false,
+  benchEnd: 0,
+};
+
+function resize() {
+  VW = stage.clientWidth || 390;
+  VH = stage.clientHeight || 844;
+  DPR = Math.min(window.devicePixelRatio || 1, 3);
+  outW = Math.max(64, Math.round(VW * OUT_SCALE));
+  outH = Math.max(64, Math.round(VH * OUT_SCALE));
+  denW = Math.max(32, Math.round(VW * DEN_SCALE));
+  denH = Math.max(32, Math.round(VH * DEN_SCALE));
+}
+
+function loop(now) {
+  if (!running) return;
+  requestAnimationFrame(loop);
+
+  if (lastT === 0) { lastT = now; return; }
+  let dtMs = now - lastT;
+  lastT = now;
+
+  // fixed-timestep accumulator, clamped so a hitch cannot explode the sim
+  if (dtMs > 250) dtMs = 250;
+  acc += dtMs / 1000;
+  let steps = 0;
+  const t0 = performance.now();
+  const maxSteps = CATCHUP ? 3 : 1;
+  if (G.state === 'play') {
+    while (acc >= FIXED_DT && steps < maxSteps) { step(FIXED_DT); acc -= FIXED_DT; steps++; }
+  }
+  if (acc > FIXED_DT * 3) acc = 0;
+  MET.steps += steps;
+  const t1 = performance.now();
+
+  if (barriers.dirty) rebuildMask();
+  if (gl) renderGl(now); else renderCpu(now);
+  const t2 = performance.now();
+
+  if (MET.benchActive) {
+    MET.phys += t1 - t0;
+    MET.rend += t2 - t1;
+    MET.frames.push(dtMs);
+  }
+  frameCount++;
+
+  if (MET.tFirstFrame < 0) MET.tFirstFrame = now;
+
+  if (SHOW_HUD) {
+    fpsWindow += dtMs; fpsFrames++;
+    if (fpsWindow > 400) {
+      const fps = 1000 / (fpsWindow / fpsFrames);
+      hud.textContent =
+        fps.toFixed(0) + ' fps  ' + (t1 - t0).toFixed(1) + 'ms sim  ' +
+        (t2 - t1).toFixed(1) + 'ms draw\n' + S.n + ' particles  ' + outW + 'x' + outH;
+      fpsWindow = 0; fpsFrames = 0;
+    }
+  }
+
+  if (G.state === 'play' && running) {
+    G.elapsed = (now - G.startedAt) / 1000;
+    const inT = countInTarget();
+    G.collected = inT;
+    if (inT >= G.needCount) {
+      G.holdTime += dtMs / 1000;
+      if (G.holdTime >= 0.5) doWin();
+    } else {
+      G.holdTime = 0;
+    }
+    if ((++uiTick & 3) === 0) updateGameUI();
+  }
+
+  if (MET.benchActive && now >= MET.benchEnd) finishBench();
+}
+
+/* -------------------------------------------------------------- bench API */
+window.__BENCH__ = { ready: false, done: false, result: null };
+
+function nbrStats() {
+  let sum = 0, max = 0, atCap = 0;
+  for (let i = 0; i < S.n; i++) {
+    const c = S.nbrCount[i];
+    sum += c; if (c > max) max = c; if (c >= NBR_CAP) atCap++;
+  }
+  return { mean: sum / Math.max(1, S.n), max, atCap };
+}
+
+function occupancyMap() {
+  const CX = 26, CY = 40;
+  const g = new Int32Array(CX * CY);
+  for (let i = 0; i < S.n; i++) {
+    const xi = S.x[i], yi = S.y[i];
+    if (!isFinite(xi) || !isFinite(yi)) continue;
+    const cx = Math.min(CX - 1, Math.max(0, (xi / VW * CX) | 0));
+    const cy = Math.min(CY - 1, Math.max(0, (yi / VH * CY) | 0));
+    g[cy * CX + cx]++;
+  }
+  let mx = 0;
+  for (let i = 0; i < g.length; i++) if (g[i] > mx) mx = g[i];
+  const ramp = ' .:-=+*#%@';
+  const rows = [];
+  for (let y = 0; y < CY; y++) {
+    let line = '';
+    for (let x = 0; x < CX; x++) {
+      const v = g[y * CX + x];
+      line += v === 0 ? ' ' : ramp[Math.min(9, 1 + Math.floor(v / Math.max(1, mx) * 8.99))];
+    }
+    rows.push(line);
+  }
+  return rows;
+}
+
+window.__SEGCOUNT__ = function () { return barriers.seg.length / 4; };
+
+window.__DIAG__ = function () {
+  let minY = 1e9, maxY = -1e9, minX = 1e9, maxX = -1e9;
+  let sumRho = 0, maxRho = 0, maxV = 0, nan = 0;
+  for (let i = 0; i < S.n; i++) {
+    const xi = S.x[i], yi = S.y[i];
+    if (!isFinite(xi) || !isFinite(yi)) { nan++; continue; }
+    if (yi < minY) minY = yi; if (yi > maxY) maxY = yi;
+    if (xi < minX) minX = xi; if (xi > maxX) maxX = xi;
+    const rr = S.rho[i] / S.rho0; sumRho += rr; if (rr > maxRho) maxRho = rr;
+    const v = Math.hypot(S.vx[i], S.vy[i]); if (v > maxV) maxV = v;
+  }
+  // CPU density field is the reliable probe (independent of the GL readback path)
+  let maxCpuD = 0;
+  if (densityF32) {
+    buildDensityCpu();
+    for (let i = 0; i < densityF32.length; i++) if (densityF32[i] > maxCpuD) maxCpuD = densityF32[i];
+  }
+  let maxD = 0, meanD = 0, nz = 0;
+  if (gl) {
+    const buf = new Float32Array(denW * denH);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, denFbo);
+    try {
+      gl.readPixels(0, 0, denW, denH, gl.RED, gl.FLOAT, buf);
+      for (let i = 0; i < buf.length; i++) {
+        const v = buf[i];
+        if (v > maxD) maxD = v;
+        if (v > 0.02) { meanD += v; nz++; }
+      }
+      if (nz) meanD /= nz;
+    } catch (e) { maxD = -1; }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  return {
+    n: S.n, nan, minX: +minX.toFixed(1), maxX: +maxX.toFixed(1),
+    minY: +minY.toFixed(1), maxY: +maxY.toFixed(1),
+    meanRhoRatio: +(sumRho / S.n).toFixed(3), maxRhoRatio: +maxRho.toFixed(3),
+    maxVel: +maxV.toFixed(1), d: +S.d.toFixed(2), h: +S.h.toFixed(2),
+    rho0: +S.rho0.toFixed(2), kStiff: +S.kStiff.toFixed(2),
+    maxDensity: +maxD.toFixed(3), meanDensity: +meanD.toFixed(3), coveredTexels: nz,
+    maxCpuDensity: +maxCpuD.toFixed(3),
+    map: occupancyMap(),
+    nbrMean: +nbrStats().mean.toFixed(1),
+    nbrMax: nbrStats().max,
+    nbrAtCap: nbrStats().atCap,
+    avgFps: MET.frames.length ? +(MET.frames.length / (MET.frames.reduce((a, b) => a + b, 0) / 1000)).toFixed(1) : 0,
+  };
+};
+
+function startMeasurement(seconds) {
+  window.__BENCH__.done = false;
+  window.__BENCH__.result = null;
+  MET.frames.length = 0;
+  MET.phys = 0; MET.rend = 0; MET.steps = 0;
+  MET.benchEnd = performance.now() + seconds * 1000;
+  MET.benchActive = true;
+}
+
+function finishBench() {
+  if (!MET.benchActive) return;
+  MET.benchActive = false;
+  const f = MET.frames.slice();
+  const sorted = f.slice().sort((a, b) => a - b);
+  const sum = f.reduce((a, b) => a + b, 0);
+  const over32 = f.filter(v => v > 32).length;
+  const over16 = f.filter(v => v > 16.7).length;
+  const p = q => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
+  const durMs = f.reduce((a, b) => a + b, 0);
+  let bad = 0;
+  for (let i = 0; i < S.n; i++) {
+    if (!isFinite(S.x[i]) || !isFinite(S.y[i])) bad++;
+  }
+  window.__BENCH__.result = {
+    particles: S.n,
+    frames: f.length,
+    durationMs: durMs,
+    avgFps: f.length / (durMs / 1000),
+    avgFrameMs: sum / f.length,
+    worstFrameMs: sorted[sorted.length - 1],
+    p95FrameMs: p(0.95),
+    p99FrameMs: p(0.99),
+    medianFrameMs: p(0.5),
+    framesOver32ms: over32,
+    framesOver16ms: over16,
+    avgSimMs: MET.phys / f.length,
+    totalSteps: MET.steps,
+    stepsPerFrame: MET.steps / f.length,
+    simMsPerStep: MET.phys / Math.max(1, MET.steps),
+    frameMsPerStep: sum / Math.max(1, MET.steps),
+    budgetPct: (MET.phys / Math.max(1, MET.steps)) / 16.667 * 100,
+    avgDrawMs: MET.rend / f.length,
+    tFirstFrameMs: MET.tFirstFrame,
+    tFirstInteractiveMs: MET.tFirstInteractive,
+    nanParticles: bad,
+    outW, outH, denW, denH, render: RENDER,
+    vw: VW, vh: VH,
+    hist: histogram(f),
+  };
+  window.__BENCH__.done = true;
+  showPanel(window.__BENCH__.result);
+  if (BENCH) running = false;
+}
+
+/* ---------------------------------------------------------- results panel */
+function prow(k, v) {
+  return '<div class="row"><span class="k">' + k + '</span><span class="v">' + v + '</span></div>';
+}
+
+function showPanel(r) {
+  if (!panel) return;
+  const pass = r.avgFps >= 58 && r.framesOver32ms === 0;
+  const near = r.avgFps >= 50;
+  const cls = pass ? 'pass' : (near ? 'near' : 'fail');
+  const label = pass ? 'PASS' : (near ? 'NEAR' : 'FAIL');
+  let h = '<div class="title">Fluid benchmark &middot; ' + (r.durationMs / 1000).toFixed(1) + ' s</div>';
+  h += prow('Particles', r.particles);
+  h += prow('Average fps', r.avgFps.toFixed(1));
+  h += prow('Worst frame', r.worstFrameMs.toFixed(1) + ' ms');
+  h += prow('Median frame', r.medianFrameMs.toFixed(1) + ' ms');
+  h += prow('Frames over 32 ms', r.framesOver32ms + ' of ' + r.frames);
+  h += prow('Average sim', r.avgSimMs.toFixed(2) + ' ms');
+  h += prow('Average draw', r.avgDrawMs.toFixed(2) + ' ms');
+  h += prow('Broken particles', r.nanParticles);
+  h += '<div class="verdict ' + cls + '">' + label + '</div>';
+  panel.innerHTML = h;
+  panel.classList.add('show');
+  hud.classList.add('hide');
+}
+
+function hidePanel() {
+  if (!panel) return;
+  panel.classList.remove('show');
+  panel.innerHTML = '';
+  if (SHOW_HUD) hud.classList.remove('hide');
+}
+
+function histogram(f) {
+  const edges = [0, 16.7, 20, 24, 32, 40, 50, 66, 100, 1e9];
+  const out = new Array(edges.length - 1).fill(0);
+  for (const v of f) {
+    for (let i = 0; i < edges.length - 1; i++) {
+      if (v >= edges[i] && v < edges[i + 1]) { out[i]++; break; }
+    }
+  }
+  return out;
+}
+
+/* -------------------------------------------------------------- interaction */
+let drawing = false, erasing = false, lastX = 0, lastY = 0, strokeDown = false;
+
+function addSeg(x0, y0, x1, y1) {
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  if (len < 1.5) return;
+  const steps = Math.ceil(len / 8);
+  const stepLen = len / steps;
+  for (let i = 0; i < steps; i++) {
+    if (barriers.seg.length / 4 >= MAX_SEG) return;
+    if (G.inkUsed + stepLen > G.inkCap) { G.outOfInk = true; return; }
+    const t0 = i / steps, t1 = (i + 1) / steps;
+    barriers.seg.push(
+      x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0,
+      x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
+    );
+    G.inkUsed += stepLen;
+  }
+}
+
+function recomputeInk() {
+  let t = 0;
+  const seg = barriers.seg;
+  for (let s2 = 0; s2 < seg.length; s2 += 4) {
+    t += Math.hypot(seg[s2 + 2] - seg[s2], seg[s2 + 3] - seg[s2 + 1]);
+  }
+  G.inkUsed = t;
+}
+
+function eraseAt(x, y, r) {
+  const segs = barriers.seg;
+  const keep = [];
+  for (let s = 0; s < segs.length; s += 4) {
+    const mx = (segs[s] + segs[s + 2]) / 2, my = (segs[s + 1] + segs[s + 3]) / 2;
+    if (Math.hypot(mx - x, my - y) > r) keep.push(segs[s], segs[s + 1], segs[s + 2], segs[s + 3]);
+  }
+  barriers.seg.length = 0;
+  for (let i = 0; i < keep.length; i++) barriers.seg.push(keep[i]);
+  recomputeInk();
+}
+
+function localPoint(e) {
+  const r = view.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * (VW / r.width), y: (e.clientY - r.top) * (VH / r.height) };
+}
+
+stage.addEventListener('pointerdown', e => {
+  // Let taps that land on a control behave like normal buttons; otherwise
+  // preventDefault + pointer capture below swallows their click entirely.
+  if (e.target && e.target.closest && e.target.closest('button')) return;
+  e.preventDefault();
+  if (MET.tFirstInteractive < 0) MET.tFirstInteractive = performance.now();
+  drawing = true;
+  const p = localPoint(e);
+  lastX = p.x; lastY = p.y;
+  strokeDown = true;
+  if (erasing) eraseAt(p.x, p.y, S.d * 2.2);
+  stage.setPointerCapture(e.pointerId);
+}, { passive: false });
+
+stage.addEventListener('pointermove', e => {
+  if (!drawing) return;
+  e.preventDefault();
+  const p = localPoint(e);
+  if (erasing) eraseAt(p.x, p.y, S.d * 2.2);
+  else addSeg(lastX, lastY, p.x, p.y);
+  lastX = p.x; lastY = p.y;
+  barriers.dirty = true;
+}, { passive: false });
+
+const endDraw = e => {
+  if (!drawing) return;
+  drawing = false; strokeDown = false;
+  barriers.dirty = true;
+  try { stage.releasePointerCapture(e.pointerId); } catch (_) {}
+};
+stage.addEventListener('pointerup', endDraw);
+stage.addEventListener('pointercancel', endDraw);
+
+document.getElementById('bDraw').addEventListener('click', () => {
+  erasing = false;
+  document.getElementById('bDraw').classList.add('on');
+  document.getElementById('bErase').classList.remove('on');
+});
+document.getElementById('bErase').addEventListener('click', () => {
+  erasing = true;
+  document.getElementById('bErase').classList.add('on');
+  document.getElementById('bDraw').classList.remove('on');
+});
+document.getElementById('bReset').addEventListener('click', () => {
+  resetSim();
+});
+elPlay.addEventListener('click', () => {
+  if (G.state !== 'ready') return;
+  G.state = 'play';
+  G.startedAt = performance.now();
+  elPlay.classList.add('hide');
+});
+elNext.addEventListener('click', () => {
+  setLevel(levelIndex < LEVELS.length - 1 ? levelIndex + 1 : 0);
+});
+
+/* ------------------------------------------------------------- game layer */
+let uiTick = 0;
+
+function countInTarget() {
+  const t = level().target;
+  const tx = t[0], ty = t[1], tw = t[2], th = t[3];
+  let c = 0;
+  for (let i = 0; i < S.n; i++) {
+    const xi = S.x[i], yi = S.y[i];
+    if (xi >= tx && xi <= tx + tw && yi >= ty && yi <= ty + th) c++;
+  }
+  return c;
+}
+
+function updateGameUI() {
+  if (!elProgress) return;
+  const p = G.needCount > 0 ? Math.min(1, G.collected / G.needCount) : 0;
+  elProgress.style.width = (p * 100).toFixed(1) + '%';
+  const ik = G.inkCap > 0 ? Math.min(1, G.inkUsed / G.inkCap) : 0;
+  elInk.style.width = (ik * 100).toFixed(1) + '%';
+  elClock.textContent = G.elapsed.toFixed(1);
+}
+
+function buildLevelDots() {
+  if (!elLevels) return;
+  const stars = loadStars();
+  elLevels.innerHTML = '';
+  for (let i = 0; i < LEVELS.length; i++) {
+    const b = document.createElement('button');
+    b.className = 'lv' + (i === levelIndex ? ' on' : '') + ((stars[i] || 0) > 0 ? ' done' : '');
+    b.textContent = String(i + 1);
+    b.addEventListener('click', () => setLevel(i));
+    elLevels.appendChild(b);
+  }
+}
+
+function setLevel(i) {
+  levelIndex = Math.max(0, Math.min(LEVELS.length - 1, i));
+  elWin.classList.remove('show');
+  resetSim();
+  buildLevelDots();
+}
+
+function doWin() {
+  if (G.state !== 'play') return;
+  G.state = 'won';
+  const L = level();
+  const inkStar = G.inkUsed <= L.ink ? 1 : 0;
+  const timeStar = G.elapsed <= L.par ? 1 : 0;
+  const stars = 1 + inkStar + timeStar;
+  G.stars = stars;
+  const arr = loadStars();
+  while (arr.length < LEVELS.length) arr.push(0);
+  arr[levelIndex] = Math.max(arr[levelIndex] || 0, stars);
+  saveStars(arr);
+  elWinStars.innerHTML = '';
+  for (let k = 0; k < 3; k++) {
+    const sp = document.createElement('span');
+    sp.textContent = '\u2605';
+    if (k >= stars) sp.className = 'off';
+    elWinStars.appendChild(sp);
+  }
+  elWin.classList.add('show');
+  buildLevelDots();
+}
+
+/* ------------------------------------------------------------------ start */
+function boot() {
+  resize();
+  resetSim();
+  setupRenderer();
+  if (gl) {
+    denFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, denFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, denTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    // fullscreen triangle-pair for the composite
+    const qb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, qb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1,
+    ]), gl.STATIC_DRAW);
+    gl.bindVertexArray(vaoComp);
+    gl.bindBuffer(gl.ARRAY_BUFFER, qb);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+  }
+  calibrateDensity();
+  buildLevelDots();
+  updateGameUI();
+  hud.classList.toggle('hide', !SHOW_HUD);
+  window.__BENCH__.ready = true;
+
+  // warm up a couple of frames, then start the measurement window
+  requestAnimationFrame(function first(t) {
+    MET.tFirstFrame = t;
+    requestAnimationFrame(function start(t2) {
+      MET.startedAt = t2;
+      lastT = 0;
+      if (BENCH) {
+        G.state = 'play';
+        G.startedAt = performance.now();
+        if (elPlay) elPlay.classList.add('hide');
+        startMeasurement(BENCH_DUR);
+      }
+      requestAnimationFrame(loop);
+    });
+  });
+
+  // expose a manual driver for the harness so it can render on demand
+  window.__STEP_FOR_FRAME__ = () => {};
+}
+
+window.addEventListener('resize', () => {
+  const oldW = VW, oldH = VH;
+  resize();
+  for (let i = 0; i < S.n; i++) {
+    S.x[i] *= VW / oldW; S.y[i] *= VH / oldH;
+    S.px[i] = S.x[i]; S.py[i] = S.y[i];
+  }
+  setupRenderer();
+  if (gl) {
+    denFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, denFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, denTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  rebuildMask();
+});
+
+boot();
+</script>
+</body>
+</html>
