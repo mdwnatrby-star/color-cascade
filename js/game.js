@@ -21,6 +21,8 @@
   var SAVE_VERSION = 1;
   var IDLE_HINT_MS = 4000;   // quiet time before the board points at a move
   var LOAD_WAIT_MS = 2600;   // longest we hold the loading screen for save data
+  var RESCUE_TILES = 30;
+  var RESCUE_REWARD_ID = 'color-cascade-rescue-30-tiles';
 
   /* Each colour also carries a glyph, so the board never relies on hue alone. */
   var PALETTE = [
@@ -97,6 +99,10 @@
   var againBtn = document.getElementById('againBtn');
   var overTitleEl = document.getElementById('overTitle');
   var liveEl = document.getElementById('live');
+  var rescueOverlay = document.getElementById('overlayRescue');
+  var rescueBtn = document.getElementById('rescueBtn');
+  var rescueSkip = document.getElementById('rescueSkip');
+  var rescueNoteEl = document.getElementById('rescueNote');
 
   var audio = (global.CC && global.CC.audio) ? global.CC.audio : {
     unlock: function () {}, clear: function () {}, invalid: function () {},
@@ -129,7 +135,9 @@
      the one before, so every tap asks a question: take the 3 now, or hold
      the group and try for a 4. */
   var multiplier = 1;
-  var shownMult = 0;
+  var shownMult = -1;
+  var shownPenalty = null;
+  var penaltyNext = false;   // the clear after a reset scores at half
   var lastSize = 0;
   var bestMultiplier = 1;
   var biggestGroup = 0;
@@ -137,6 +145,11 @@
 
   var shufflesLeft = SHUFFLES;
   var supply = SUPPLY;
+  var supplyMax = SUPPLY;
+  var rescueUsed = false;
+  var runsFinished = 0;
+  var rings = [];
+  var lastEndCheck = 0;
 
   var state = 'play';         // play | paused | over
   var animUntil = 0;
@@ -442,8 +455,36 @@
     return supply > SUPPLY * COLOR_SPLIT ? 4 : PALETTE.length;
   }
 
+  /* Optional reproducible board generator. `?seed=N` is only ever added by the
+     test harness; with no query string every draw comes from Math.random, so
+     normal play is byte-for-byte unchanged. */
+  var rngState = 0;
+  var rngSeeded = false;
+
+  (function initRng() {
+    try {
+      var m = /[?&]seed=(\d+)/.exec(global.location.search || '');
+      if (m) {
+        rngState = (parseInt(m[1], 10) >>> 0) || 1;
+        rngSeeded = true;
+      }
+    } catch (e) {
+      rngSeeded = false;
+    }
+  })();
+
+  function rand() {
+    if (!rngSeeded) return Math.random();
+    var x = rngState;
+    x ^= x << 13; x >>>= 0;
+    x ^= x >> 17;
+    x ^= x << 5; x >>>= 0;
+    rngState = x;
+    return x / 4294967296;
+  }
+
   function randomColor() {
-    return Math.floor(Math.random() * colorCount());
+    return Math.floor(rand() * colorCount());
   }
 
   function forEachTile(fn) {
@@ -499,6 +540,15 @@
     return false;
   }
 
+  /* The invariant, in one place: a board the player can act on always has a
+     move. Every path that builds a board calls this before the next frame. */
+  function ensurePlayable() {
+    if (anyMove()) return true;
+    forceMove();
+    if (!anyMove()) { doShuffle(); }
+    return anyMove();
+  }
+
   function countTiles() {
     var n = 0;
     forEachTile(function () { n++; });
@@ -525,23 +575,23 @@
       }
       guard++;
     } while (!anyMove() && guard < 80);
-    if (!anyMove()) forceMove();
+    ensurePlayable();
     plantOpeningGroup();
   }
 
   /* The first tap should always land: carve one big group into a fresh board
      and point at it until the player makes their first clear. */
   function plantOpeningGroup() {
-    var want = Math.random() < 0.5 ? 5 : 6;
-    var color = Math.floor(Math.random() * colorCount());
+    var want = rand() < 0.5 ? 5 : 6;
+    var color = Math.floor(rand() * colorCount());
 
     for (var attempt = 0; attempt < 60; attempt++) {
-      var horizontal = Math.random() < 0.5;
+      var horizontal = rand() < 0.5;
       var len = Math.min(want, horizontal ? COLS : ROWS);
       var maxR = horizontal ? ROWS - 1 : ROWS - len;
       var maxC = horizontal ? COLS - len : COLS - 1;
-      var r0 = Math.floor(Math.random() * (maxR + 1));
-      var c0 = Math.floor(Math.random() * (maxC + 1));
+      var r0 = Math.floor(rand() * (maxR + 1));
+      var c0 = Math.floor(rand() * (maxC + 1));
       for (var i = 0; i < len; i++) {
         var rr = horizontal ? r0 : r0 + i;
         var cc = horizontal ? c0 + i : c0;
@@ -553,7 +603,10 @@
         return;
       }
     }
-    teach = null;
+    /* could not plant the shape we wanted: fall back to any real group */
+    forceMove();
+    var fallback = largestGroup();
+    teach = fallback && fallback.size >= 3 ? fallback : null;
   }
 
   function forceMove() {
@@ -622,6 +675,10 @@
     }
   }
 
+  function tapRing(x, y, now) {
+    rings.push({ x: x, y: y, t0: now, dur: 320 });
+  }
+
   function addFloater(x, y, text, sub, color, now, sizeScale) {
     floaters.push({
       x: x, y: y, text: text, sub: sub || '',
@@ -640,6 +697,8 @@
     var fresh = [];
     var latest = now;
 
+    var freshCells = [];
+
     for (var c = 0; c < COLS; c++) {
       var empties = 0;
       for (var r = 0; r < ROWS; r++) if (!grid[r][c]) empties++;
@@ -652,6 +711,7 @@
         var t = newTile(randomColor());
         grid[row][c] = t;
         fresh.push(t);
+        freshCells.push({ r: row, c: c });
         supply--;
         t.oy = -(step * (empties - idx) + step * 0.6);
         t.ox = 0;
@@ -665,8 +725,30 @@
     /* a refill must never hand the player a dead board */
     var guard = 0;
     while (fresh.length && !anyMove() && guard < 60) {
-      fresh[Math.floor(Math.random() * fresh.length)].color = randomColor();
+      fresh[Math.floor(rand() * fresh.length)].color = randomColor();
       guard++;
+    }
+    if (fresh.length && !anyMove()) forceMove();
+
+    /* A light ladder bias: now and then one refilled tile joins a group that is
+       already as big as the last clear, so the next step up is reachable. One
+       tile at most, and most refills are left exactly as they were - it should
+       read as a board that sometimes offers the move, not one that hands it over. */
+    if (lastSize > 0 && freshCells.length && rand() > 0.4) {
+      for (var fi = 0; fi < freshCells.length; fi++) {
+        var fc = freshCells[fi];
+        var nb = [[fc.r - 1, fc.c], [fc.r + 1, fc.c], [fc.r, fc.c - 1], [fc.r, fc.c + 1]];
+        for (var ni = 0; ni < 4; ni++) {
+          var nr = nb[ni][0];
+          var nc = nb[ni][1];
+          if (!inside(nr, nc) || !grid[nr][nc]) continue;
+          var ng = groupAt(nr, nc);
+          if (ng.length >= lastSize && grid[nr][nc].color !== grid[fc.r][fc.c].color) {
+            grid[fc.r][fc.c].color = grid[nr][nc].color;
+            return latest;
+          }
+        }
+      }
     }
 
     return latest;
@@ -758,22 +840,34 @@
    *  Scoring a clear
    * ------------------------------------------------------------------ */
 
+  function previewScore(size) {
+    var mult = (lastSize > 0 && size > lastSize) ? Math.min(MULT_CAP, multiplier + 1) : 1;
+    var points = size * (size - 1) * mult;
+    var halved = penaltyNext;
+    if (halved) points = Math.max(1, Math.round(points * 0.5));
+    return { points: points, mult: mult, halved: halved };
+  }
+
   function commit(sel, now) {
     var cells = sel.cells;
     var n = cells.length;
     var color = sel.color;
 
-    if (lastSize > 0 && n > lastSize) {
-      multiplier = Math.min(MULT_CAP, multiplier + 1);
-    } else {
-      multiplier = 1;
-    }
+    var grew = lastSize > 0 && n > lastSize;
+    var reset = lastSize > 0 && !grew;
+
+    /* One function decides what a clear is worth, so the pill the player sees
+       before the tap and the points they get can never disagree. */
+    var pv = previewScore(n);
+    multiplier = pv.mult;
+    var gained = pv.points;
+    var halved = pv.halved;
+    penaltyNext = reset;
+
     lastSize = n;
     if (multiplier > bestMultiplier) bestMultiplier = multiplier;
     if (n > biggestGroup) biggestGroup = n;
     tilesCleared += n;
-
-    var gained = n * (n - 1) * multiplier;
 
     score += gained;
     scoreTween = { from: shownScore, to: score, t0: now, dur: 280 + Math.min(420, gained * 3) };
@@ -803,7 +897,7 @@
 
     addFloater(
       sel.cx, sel.cy, '+' + gained,
-      multiplier > 1 ? '\u00d7' + multiplier : '',
+      halved ? '\u00bd points' : (multiplier > 1 ? '\u00d7' + multiplier : ''),
       PALETTE[color] ? PALETTE[color].light : '#fff',
       now, n >= 5 ? 1.18 : 1
     );
@@ -828,7 +922,7 @@
     checkEnd(now);
     updateHud();
 
-    announce('Cleared ' + n + '. Plus ' + gained + '. Score ' + score +
+    announce('Cleared ' + n + (halved ? ', halved' : '') + '. Plus ' + gained + '. Score ' + score +
              (multiplier > 1 ? '. Multiplier ' + multiplier : '') +
              '. ' + Math.max(0, supply) + ' tiles left.');
   }
@@ -840,9 +934,72 @@
     if (state !== 'play' || pendingEndAt) return;
     if (countTiles() < 3) { pendingEndAt = now + 700; return; }
     if (!anyMove()) {
+      if (supply <= 0 && !rescueUsed && countTiles() >= 3) { offerRescue(now); return; }
       if (supply <= 0 || shufflesLeft <= 0) { pendingEndAt = now + 700; return; }
       setNeedsShuffle(true);
     }
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  One rescue per run
+   * ------------------------------------------------------------------ */
+
+  function offerRescue(now) {
+    if (state !== 'play') return;
+    rescueUsed = true;            // spent on the offer, not on the reward
+    state = 'rescue';
+    selection = null;
+    armed = false;
+    hover = null;
+    pendingEndAt = 0;
+    rescueOverlay.hidden = false;
+    rescueNoteEl.textContent = '';
+    rescueBtn.disabled = false;
+    freeze();
+    announce('Out of tiles. Thirty more tiles are available once this run.');
+    try { rescueBtn.focus({ preventScroll: true }); } catch (e) {}
+  }
+
+  function acceptRescue() {
+    if (state !== 'rescue') return;
+    rescueBtn.disabled = true;
+    var now = performance.now();
+    var ad = (platform && typeof platform.requestRewardedAd === 'function')
+      ? platform.requestRewardedAd(RESCUE_REWARD_ID)
+      : Promise.resolve(false);
+
+    ad.then(function (earned) {
+      if (state !== 'rescue') return;
+      if (!earned) {
+        rescueNoteEl.textContent = 'No ad available right now.';
+        global.setTimeout(function () { if (state === 'rescue') declineRescue(); }, 900);
+        return;
+      }
+      supply += RESCUE_TILES;
+      supplyMax = Math.max(supplyMax, supply);
+      supplyEl.classList.add('refilled');
+      global.setTimeout(function () { supplyEl.classList.remove('refilled'); }, 600);
+      rescueOverlay.hidden = true;
+      state = 'play';
+      thaw();
+      idleSince = now;
+      var end = refillBoard(now);
+      ensurePlayable();
+      animUntil = Math.max(now + 140, end);
+      updateHud();
+      announce('Thirty more tiles. ' + Math.max(0, supply) + ' tiles left.');
+    }, function () {
+      if (state !== 'rescue') return;
+      declineRescue();
+    });
+  }
+
+  function declineRescue() {
+    if (state !== 'rescue') return;
+    rescueOverlay.hidden = true;
+    state = 'play';
+    thaw();
+    endGame(performance.now());
   }
 
   /* ------------------------------------------------------------------ *
@@ -851,7 +1008,7 @@
 
   function shuffleArray(a) {
     for (var i = a.length - 1; i > 0; i--) {
-      var j = Math.floor(Math.random() * (i + 1));
+      var j = Math.floor(rand() * (i + 1));
       var tmp = a[i];
       a[i] = a[j];
       a[j] = tmp;
@@ -916,16 +1073,18 @@
     if (supplyTrackEl.getAttribute('aria-valuenow') !== leftText) {
       supplyTrackEl.setAttribute('aria-valuenow', leftText);
     }
-    var pct = Math.max(0, Math.min(100, (left / SUPPLY) * 100));
+    var pct = Math.max(0, Math.min(100, (left / Math.max(SUPPLY, supplyMax)) * 100));
     var w = pct.toFixed(1) + '%';
     if (supplyFillEl.style.width !== w) supplyFillEl.style.width = w;
     var low = pct < 25;
     if (supplyEl.classList.contains('low') !== low) supplyEl.classList.toggle('low', low);
 
-    if (shownMult !== multiplier) {
+    if (shownMult !== multiplier || shownPenalty !== penaltyNext) {
       shownMult = multiplier;
-      multEl.textContent = '\u00d7' + multiplier;
+      shownPenalty = penaltyNext;
+      multEl.textContent = '\u00d7' + multiplier + (penaltyNext ? ' \u00bd' : '');
       multEl.setAttribute('data-on', multiplier > 1 ? 'true' : 'false');
+      multEl.setAttribute('data-half', penaltyNext ? 'true' : 'false');
       multEl.classList.add('bump');
       global.setTimeout(function () { multEl.classList.remove('bump'); }, 190);
     }
@@ -986,6 +1145,7 @@
 
   function pauseGame(reason) {
     if (reason === 'sdk') sdkPaused = true;
+    if (state === 'rescue') { freeze(); return; }   // the rescue card already holds the game
     if (state === 'play') {
       state = 'paused';
       selection = null;
@@ -1008,6 +1168,7 @@
 
   function resumeGame(reason) {
     if (reason === 'sdk') sdkPaused = false;
+    if (state === 'rescue') return;  // the rescue card decides when play continues
     if (sdkPaused) return;           // YouTube still holds the pause
     if (state === 'paused') {
       state = 'play';
@@ -1036,6 +1197,7 @@
   function endGame(now) {
     if (state !== 'play') return;
     state = 'over';
+    runsFinished++;
     pendingEndAt = 0;
     selection = null;
     hover = null;
@@ -1090,11 +1252,15 @@
     punch = 0;
     multiplier = 1;
     lastSize = 0;
+    penaltyNext = false;
     bestMultiplier = 1;
     biggestGroup = 0;
     tilesCleared = 0;
     shufflesLeft = SHUFFLES;
     supply = SUPPLY;
+    supplyMax = SUPPLY;
+    rescueUsed = false;
+    rings.length = 0;
     clearing.length = 0;
     particles.length = 0;
     floaters.length = 0;
@@ -1247,7 +1413,10 @@
     if (activePointer !== null) return;
 
     var hit = pick(e.clientX, e.clientY);
-    if (!hit) return;
+    if (!hit) {
+      if (state === 'play') tapRing(e.clientX, e.clientY, performance.now());
+      return;
+    }
     e.preventDefault();
 
     activePointer = e.pointerId;
@@ -1401,8 +1570,15 @@
   canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
   shuffleBtn.addEventListener('click', function () { doShuffle(); });
-  againBtn.addEventListener('click', function () { restart(); });
+  againBtn.addEventListener('click', function () {
+    if (runsFinished >= 2 && platform && typeof platform.requestInterstitialAd === 'function') {
+      platform.requestInterstitialAd();       // fire and forget: never blocks the restart
+    }
+    restart();
+  });
   resumeBtn.addEventListener('click', function () { resumeGame('user'); });
+  rescueBtn.addEventListener('click', function () { acceptRescue(); });
+  rescueSkip.addEventListener('click', function () { declineRescue(); });
 
   /* ------------------------------------------------------------------ *
    *  Easing
@@ -1615,20 +1791,23 @@
       ctx.stroke();
     }
 
-    if (!strong || sel.size < 3) return;
+    if (sel.size < 3) return;
 
-    /* points preview: what this clear would be worth right now */
-    var mult = (lastSize > 0 && sel.size > lastSize) ? Math.min(MULT_CAP, multiplier + 1) : 1;
-    var pts = sel.size * (sel.size - 1) * mult;
-    var label = '+' + pts + (mult > 1 ? '  \u00d7' + mult : '');
+    /* the pill the player reads before letting go: exact points, size, multiplier */
+    var pv = previewScore(sel.size);
+    var line1 = '+' + pv.points;
+    var line2 = sel.size + ' tiles' + (pv.mult > 1 ? '  \u00d7' + pv.mult : '') + (pv.halved ? '  \u00bd' : '');
     var fs = Math.max(11, m.cell * 0.34);
+    var fs2 = Math.max(9, m.cell * 0.2);
     ctx.save();
-    ctx.font = '800 ' + fs.toFixed(1) + 'px ' + FONT;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    var tw = ctx.measureText(label).width;
-    var pw = tw + fs * 1.1;
-    var ph = fs * 1.7;
+    ctx.font = '800 ' + fs.toFixed(1) + 'px ' + FONT;
+    var w1 = ctx.measureText(line1).width;
+    ctx.font = '600 ' + fs2.toFixed(1) + 'px ' + FONT;
+    var w2 = ctx.measureText(line2).width;
+    var pw = Math.max(w1, w2) + fs * 1.1;
+    var ph = fs * 2.5;
 
     var minRow = ROWS;
     var maxRow = 0;
@@ -1645,16 +1824,39 @@
       py = Math.min(m.by + m.side - ph * 0.5 - 6, cellY(maxRow) + m.cell + m.gap * 0.55 + ph * 0.5);
     }
 
-    ctx.globalAlpha = 0.96;
-    roundRectPath(ctx, px - pw * 0.5, py - ph * 0.5, pw, ph, ph * 0.5);
-    ctx.fillStyle = 'rgba(8, 11, 22, 0.82)';
+    ctx.globalAlpha = strong ? 0.96 : 0.55;
+    roundRectPath(ctx, px - pw * 0.5, py - ph * 0.5, pw, ph, Math.min(ph * 0.5, 18));
+    ctx.fillStyle = 'rgba(8, 11, 22, 0.86)';
     ctx.fill();
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(label, px, py + fs * 0.04);
+    ctx.font = '800 ' + fs.toFixed(1) + 'px ' + FONT;
+    ctx.fillText(line1, px, py - fs * 0.32);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.font = '600 ' + fs2.toFixed(1) + 'px ' + FONT;
+    ctx.fillText(line2, px, py + fs * 0.62);
     ctx.restore();
+  }
+
+  function drawRings(now) {
+    if (!rings.length) return;
+    var rect = canvas.getBoundingClientRect();
+    for (var i = rings.length - 1; i >= 0; i--) {
+      var r = rings[i];
+      var p = (now - r.t0) / r.dur;
+      if (p >= 1) { rings.splice(i, 1); continue; }
+      if (p < 0) continue;
+      ctx.save();
+      ctx.globalAlpha = (1 - p) * 0.7;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.lineWidth = Math.max(1.5, m.cell * 0.05);
+      ctx.beginPath();
+      ctx.arc(r.x - rect.left, r.y - rect.top, m.cell * (0.2 + 0.9 * p), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   function drawParticles() {
@@ -1760,6 +1962,7 @@
     else if (teach) drawSelection(now, teach, false);
     if (focusCell && !selection && state === 'play') drawFocusRing(now, focusCell);
     drawParticles();
+    drawRings(now);
     drawFloaters(now);
 
     /* white bloom on the board after a huge group */
@@ -1844,6 +2047,14 @@
     if (state === 'play' && !hintDone && !hinted && !selection && !teach && now - idleSince > IDLE_HINT_MS) {
       hinted = true;
       teach = largestGroup();
+    }
+
+    /* Safety net: a board can reach a dead state without a clear to trigger
+       the check (the last tiles of a run simply have no group). Cheap enough
+       to run a few times a second. */
+    if (state === 'play' && !pendingEndAt && now - lastEndCheck > 250) {
+      lastEndCheck = now;
+      if (!anyMove() || countTiles() < 3) checkEnd(now);
     }
 
     /* deferred game over */
@@ -2015,6 +2226,19 @@
    * ------------------------------------------------------------------ */
 
   var CC = global.CC || (global.CC = {});
+
+  /* Read-only QA surface: the guaranteed-move invariant and the teaching group
+     can be asserted from outside the game. */
+  CC.debug = {
+    anyMove: function () { return anyMove(); },
+    largest: function () { var g = largestGroup(); return g ? g.size : 0; },
+    teachSize: function () { return teach ? teach.size : 0; },
+    supply: function () { return supply; },
+    state: function () { return state; },
+    restart: function () { restart(); },
+    preview: function (size) { return previewScore(size); }
+  };
+
   CC.game = {
     snapshot: function () {
       var colors = [];
