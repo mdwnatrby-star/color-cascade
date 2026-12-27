@@ -31,7 +31,7 @@
   <h1>Multi Launch</h1>
   <p class="sub">Opens several browser windows at once, each with its own profile and its own logins.</p>
   <a class="btn" href="../multi-launch.zip" download>Download multi-launch.zip</a>
-  <p class="meta">24.1 KB zip: server.js, ui.html, gate.html, camoufox-run.py, run.bat, run.sh, config.json, bindings.json, README.md, SYSTEM-GUARD.md, MUSE-REGION.md, PROJECT.md</p>
+  <p class="meta">26.5 KB zip: server.js, ui.html, gate.html, login.html, camoufox-run.py, run.bat, run.sh, config.json, bindings.json, README.md, SYSTEM-GUARD.md, MUSE-REGION.md, PROJECT.md</p>
   <p class="panel">Handing this to a coding agent? Start with PROJECT.md in the zip. It says what already exists so nothing gets rebuilt, and walks from a bare machine to a working account in seven phases, each with a test that has to pass.</p>
   <ol>
     <li><b>Install Node.js once</b> from nodejs.org. You only do this the first time.</li>
@@ -41,6 +41,7 @@
   <p class="panel">That opens a control panel at <code>127.0.0.1:7777</code>: type the site, pick how many windows, choose Chrome, Brave or Edge, and press launch. It lists the profiles it has and marks the ones already in use.</p>
   <p class="panel">Want it to never touch the site on your own connection? Paste your VPN's local address, one per line. Nothing opens unless the VPN answers first, and if it drops, the window closes with it. On by default.</p>
   <p class="panel">One at a time: with a single VPN exit, open one profile, finish, close it, and the next opens. Several windows on one address is what links accounts together; one after another is not.</p>
+  <p class="panel">Login mode: sign in with the VPN off, then turn it on and reload. The red button opens one window for that and nothing else. Muse decides the region when a clip is requested, not at sign-in.</p>
   <p class="panel">Each window opens a local check page first. The site only loads if the VPN's address, the browser's address and WebRTC all agree. If anything disagrees, the window shows a red stop screen and the site is never opened.</p>
   <p class="panel">Want a different machine per profile? Install Apostate once with <code>pip install apostate</code> and <code>apostate install</code>, then pick it in Engine.</p>
   <p class="panel">Engine: Camoufox. Install once with <code>pip install "camoufox[geoip]"</code> then <code>camoufox fetch</code>, and pick it in Engine. It spoofs the machine at engine level and takes the timezone and locale from your proxy, so the clock and the IP agree.</p>
