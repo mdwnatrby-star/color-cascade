@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Peel</title>
+<style>
+  html,body{margin:0;height:100%;background:#0f0d12;overflow:hidden;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  #wrap{position:fixed;inset:0;display:grid;place-items:center}
+  canvas{display:block;touch-action:none;border-radius:18px}
+  #hud{position:fixed;left:0;right:0;top:0;padding:14px 18px;display:flex;justify-content:space-between;
+    color:#e9e3f5;font-size:13px;letter-spacing:.14em;text-transform:uppercase;opacity:.55;pointer-events:none}
+  #msg{position:fixed;left:0;right:0;bottom:26px;text-align:center;color:#efe9fb;font-size:15px;
+    opacity:0;transition:opacity .35s;pointer-events:none;padding:0 24px}
+  #msg.on{opacity:.9}
+</style>
+</head>
+<body>
+<div id="hud"><span id="lvl">peel 1</span><span id="pct">0%</span></div>
+<canvas id="c"></canvas>
+<div id="msg"></div>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d');
+const lvlEl=document.getElementById('lvl'),pctEl=document.getElementById('pct'),msgEl=document.getElementById('msg');
+let W=0,H=0,DPR=1;
+let level=0, revealed=0, lastP=null, dragging=false, done=false;
+
+const PALETTE=[['#ff5f6d','#ffc371'],['#36d1dc','#5b86e5'],['#f7971e','#ffd200'],
+  ['#a8ff78','#78ffd6'],['#ee9ca7','#ffdde1'],['#c471f5','#fa71cd'],['#00c9ff','#92fe9d']];
+const FACES=[':)',':D','^_^','o_o','-_-','UwU',':3','>_<','@_@','•‿•','◕‿◕','ʕ•ᴥ•ʔ'];
+const JOKES=['nice.','again.','you missed a spot.','keep going.','almost.','one more.','smooth.'];
+const RARE=['★ rare','✦ shiny','✧ gold'];
+
+function fit(){
+  const pad=26, availW=Math.min(innerWidth-pad*2,520), availH=Math.min(innerHeight-pad*2,760);
+  const r=Math.min(availW/availH,0.82);
+  H=availH; W=Math.round(H*r);
+  DPR=Math.min(devicePixelRatio||1,2);
+  c.width=W*DPR; c.height=H*DPR; c.style.width=W+'px'; c.style.height=H+'px';
+  x.setTransform(DPR,0,0,DPR,0,0);
+  newLevel();
+}
+
+function newLevel(){
+  done=false; revealed=0; lastP=null; dragging=false;
+  x.clearRect(0,0,W,H);
+  // the thing underneath
+  const [a,b]=PALETTE[level%PALETTE.length];
+  const g=x.createLinearGradient(0,0,W,H); g.addColorStop(0,a); g.addColorStop(1,b);
+  x.fillStyle=g; x.fillRect(0,0,W,H);
+  const rare=level>0 && level%3===0;
+  if(rare){ x.fillStyle='rgba(255,255,255,.22)'; x.fillRect(0,0,W,H); }
+  x.fillStyle='rgba(0,0,0,.72)'; x.textAlign='center'; x.textBaseline='middle';
+  x.font='600 '+Math.round(H*0.16)+'px -apple-system,system-ui,sans-serif';
+  x.fillText(FACES[level%FACES.length],W/2,H*0.44);
+  x.font='500 '+Math.round(H*0.045)+'px -apple-system,system-ui,sans-serif';
+  x.fillStyle='rgba(0,0,0,.55)';
+  x.fillText(rare?RARE[level%RARE.length]:JOKES[level%JOKES.length],W/2,H*0.60);
+  // the film on top
+  x.save();
+  x.globalCompositeOperation='source-over';
+  const fg=x.createLinearGradient(0,0,W,H);
+  fg.addColorStop(0,'#2a2530'); fg.addColorStop(.5,'#3a3340'); fg.addColorStop(1,'#221e28');
+  x.fillStyle=fg; x.fillRect(0,0,W,H);
+  x.strokeStyle='rgba(255,255,255,.05)'; x.lineWidth=1;
+  for(let i=0;i<40;i++){const y=Math.random()*H;x.beginPath();x.moveTo(0,y);x.lineTo(W,y+Math.random()*8-4);x.stroke();}
+  x.restore();
+  lvlEl.textContent='peel '+(level+1);
+  pctEl.textContent='0%';
+}
+
+function peelAt(px,py){
+  x.save();
+  x.globalCompositeOperation='destination-out';
+  const r=Math.max(18,H*0.055);
+  const g=x.createRadialGradient(px,py,0,px,py,r);
+  g.addColorStop(0,'rgba(0,0,0,1)'); g.addColorStop(.72,'rgba(0,0,0,.95)'); g.addColorStop(1,'rgba(0,0,0,0)');
+  x.fillStyle=g; x.beginPath(); x.arc(px,py,r,0,7); x.fill();
+  x.restore();
+}
+
+function measure(){
+  const d=x.getImageData(0,0,c.width,c.height).data;
+  let clear=0,total=0;
+  for(let i=3;i<d.length;i+=4*97){ total++; if(d[i]<24) clear++; }
+  return Math.min(1, clear/total*1.35);
+}
+
+// sound: a soft peel hiss, synthesized
+let actx=null;
+function hiss(){
+  if(!actx){ try{ actx=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return; } }
+  const t=actx.currentTime, dur=.09;
+  const n=actx.createBufferSource(), len=Math.floor(actx.sampleRate*dur);
+  const buf=actx.createBuffer(1,len,actx.sampleRate), d=buf.getChannelData(0);
+  for(let i=0;i<len;i++){ d[i]=(Math.random()*2-1)*Math.pow(1-i/len,2.2); }
+  n.buffer=buf;
+  const bp=actx.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=2600+Math.random()*900; bp.Q.value=.7;
+  const g=actx.createGain(); g.gain.value=.16;
+  n.connect(bp); bp.connect(g); g.connect(actx.destination); n.start(t);
+}
+function chime(){
+  if(!actx) return;
+  const t=actx.currentTime;
+  [523.25,783.99].forEach((f,i)=>{
+    const o=actx.createOscillator(), g=actx.createGain();
+    o.type='sine'; o.frequency.value=f;
+    g.gain.setValueAtTime(0,t+i*.07); g.gain.linearRampToValueAtTime(.12,t+i*.07+.01);
+    g.gain.exponentialRampToValueAtTime(.0001,t+i*.07+.5);
+    o.connect(g); g.connect(actx.destination); o.start(t+i*.07); o.stop(t+i*.07+.55);
+  });
+}
+
+function pos(e){
+  const r=c.getBoundingClientRect();
+  const p=e.touches?e.touches[0]:e;
+  return [p.clientX-r.left, p.clientY-r.top];
+}
+function down(e){ e.preventDefault(); dragging=true; lastP=pos(e); peelAt(lastP[0],lastP[1]); hiss(); }
+function move(e){
+  if(!dragging||done) return; e.preventDefault();
+  const [px,py]=pos(e);
+  if(lastP){
+    const d=Math.hypot(px-lastP[0],py-lastP[1]);
+    const steps=Math.max(1,Math.floor(d/(H*0.018)));
+    for(let i=1;i<=steps;i++){
+      const t=i/steps;
+      peelAt(lastP[0]+(px-lastP[0])*t, lastP[1]+(py-lastP[1])*t);
+    }
+    if(d>6) hiss();
+  }
+  lastP=[px,py];
+  const p=measure(); revealed=Math.max(revealed,p);
+  pctEl.textContent=Math.round(revealed*100)+'%';
+  if(revealed>0.62 && !done) finish();
+}
+function up(){ dragging=false; lastP=null; }
+
+function finish(){
+  done=true; chime();
+  const p=measure(); revealed=Math.max(revealed,p);
+  pctEl.textContent=Math.round(revealed*100)+'%';
+  const rare=(level>0 && level%3===0);
+  msgEl.textContent=rare? 'rare. next one is better.' : 'clean.';
+  msgEl.classList.add('on');
+  setTimeout(()=>{ msgEl.classList.remove('on'); level++; newLevel(); }, 900);
+}
+
+c.addEventListener('pointerdown',down);
+c.addEventListener('pointermove',move);
+window.addEventListener('pointerup',up);
+window.addEventListener('pointercancel',up);
+c.addEventListener('touchstart',down,{passive:false});
+c.addEventListener('touchmove',move,{passive:false});
+window.addEventListener('touchend',up);
+window.addEventListener('resize',fit);
+fit();
+</script>
+</body>
+</html>
