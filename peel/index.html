@@ -5,149 +5,195 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>Peel</title>
 <style>
-  html,body{margin:0;height:100%;background:#0f0d12;overflow:hidden;
+  :root{--bg:#0e0c11;--ink:#efe9fb;--dim:#8d86a0;--acc:#ffcf5c}
+  html,body{margin:0;height:100%;background:var(--bg);overflow:hidden;color:var(--ink);
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
     -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
-  #wrap{position:fixed;inset:0;display:grid;place-items:center}
-  canvas{display:block;touch-action:none;border-radius:18px}
-  #hud{position:fixed;left:0;right:0;top:0;padding:14px 18px;display:flex;justify-content:space-between;
-    color:#e9e3f5;font-size:13px;letter-spacing:.14em;text-transform:uppercase;opacity:.55;pointer-events:none}
-  #msg{position:fixed;left:0;right:0;bottom:26px;text-align:center;color:#efe9fb;font-size:15px;
-    opacity:0;transition:opacity .35s;pointer-events:none;padding:0 24px}
-  #msg.on{opacity:.9}
+  #app{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+  header{position:fixed;top:0;left:0;right:0;padding:16px 20px;display:flex;justify-content:space-between;
+    font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim)}
+  header b{color:var(--ink);font-weight:600}
+  canvas{touch-action:none;border-radius:20px;display:block;box-shadow:0 20px 60px rgba(0,0,0,.55)}
+  #set{display:flex;gap:7px;margin-top:2px}
+  .pip{width:26px;height:6px;border-radius:3px;background:#2a2533;transition:background .3s}
+  .pip.on{background:var(--acc)}
+  #msg{position:fixed;left:0;right:0;bottom:38px;text-align:center;font-size:15px;opacity:0;
+    transition:opacity .35s;pointer-events:none;padding:0 24px;color:var(--ink)}
+  #msg.on{opacity:.95}
+  #banner{position:fixed;inset:0;display:none;place-items:center;background:rgba(10,8,14,.86);backdrop-filter:blur(6px);z-index:5}
+  #banner.on{display:grid}
+  #banner div{text-align:center;padding:30px}
+  #banner h2{margin:0 0 8px;font-size:26px;font-weight:650}
+  #banner p{margin:0 0 22px;color:var(--dim);font-size:14px}
+  #banner button{appearance:none;border:0;background:var(--acc);color:#1a1408;font-weight:700;
+    font-size:15px;padding:13px 26px;border-radius:999px;cursor:pointer}
 </style>
 </head>
 <body>
-<div id="hud"><span id="lvl">peel 1</span><span id="pct">0%</span></div>
-<canvas id="c"></canvas>
+<header><span>Peel · <b id="setno">set 1</b></span><span><b id="pct">0%</b></span></header>
+<div id="app">
+  <canvas id="c"></canvas>
+  <div id="set"></div>
+</div>
 <div id="msg"></div>
+<div id="banner"><div>
+  <h2 id="bTitle">Set complete</h2>
+  <p id="bSub">Six out of six.</p>
+  <button id="bBtn">Next set</button>
+</div></div>
 <script>
 const c=document.getElementById('c'),x=c.getContext('2d');
-const lvlEl=document.getElementById('lvl'),pctEl=document.getElementById('pct'),msgEl=document.getElementById('msg');
-let W=0,H=0,DPR=1;
-let level=0, revealed=0, lastP=null, dragging=false, done=false;
+const pctEl=document.getElementById('pct'),setEl=document.getElementById('set'),
+      setnoEl=document.getElementById('setno'),msgEl=document.getElementById('msg'),
+      banner=document.getElementById('banner'),bTitle=document.getElementById('bTitle'),
+      bSub=document.getElementById('bSub'),bBtn=document.getElementById('bBtn');
 
-const PALETTE=[['#ff5f6d','#ffc371'],['#36d1dc','#5b86e5'],['#f7971e','#ffd200'],
-  ['#a8ff78','#78ffd6'],['#ee9ca7','#ffdde1'],['#c471f5','#fa71cd'],['#00c9ff','#92fe9d']];
-const FACES=[':)',':D','^_^','o_o','-_-','UwU',':3','>_<','@_@','•‿•','◕‿◕','ʕ•ᴥ•ʔ'];
-const JOKES=['nice.','again.','you missed a spot.','keep going.','almost.','one more.','smooth.'];
-const RARE=['★ rare','✦ shiny','✧ gold'];
+const SETS=[
+  {name:'citrus',  bg:['#ff8a3d','#ffd166'], items:['lemon','lime','orange','grapefruit','yuzu','kumquat']},
+  {name:'deep',    bg:['#2b5876','#4e4376'], items:['ink','tide','glass','smoke','steel','night']},
+  {name:'bloom',   bg:['#f857a6','#ff5858'], items:['petal','rose','coral','plum','berry','ember']},
+  {name:'moss',    bg:['#11998e','#38ef7d'], items:['fern','moss','jade','reed','kelp','pine']}
+];
+let setIdx=0, found=[], W=0,H=0,DPR=1, revealed=0, done=false, lastP=null, dragging=false, item=null;
+
+function save(){ try{ localStorage.setItem('peel.sets', String(totalSets)); }catch(e){} }
+let totalSets=0;
+try{ totalSets=parseInt(localStorage.getItem('peel.sets')||'0',10)||0; }catch(e){}
 
 function fit(){
-  const pad=26, availW=Math.min(innerWidth-pad*2,520), availH=Math.min(innerHeight-pad*2,760);
-  const r=Math.min(availW/availH,0.82);
-  H=availH; W=Math.round(H*r);
+  const pad=30, availW=Math.min(innerWidth-pad*2,520), availH=Math.min(innerHeight-190,720);
+  const r=Math.min(availW/availH,0.80);
+  H=Math.max(280,Math.round(availH)); W=Math.round(H*r);
   DPR=Math.min(devicePixelRatio||1,2);
   c.width=W*DPR; c.height=H*DPR; c.style.width=W+'px'; c.style.height=H+'px';
   x.setTransform(DPR,0,0,DPR,0,0);
-  newLevel();
+  newCard();
 }
 
-function newLevel(){
+function pips(){
+  setEl.innerHTML='';
+  for(let i=0;i<6;i++){ const d=document.createElement('div'); d.className='pip'+(i<found.length?' on':''); setEl.appendChild(d); }
+  setnoEl.textContent='set '+(setIdx+1);
+}
+
+function newCard(){
+  const S=SETS[setIdx%SETS.length];
+  const left=S.items.filter(n=>!found.includes(n));
+  item=left.length?left[Math.floor(Math.random()*left.length)]:S.items[0];
   done=false; revealed=0; lastP=null; dragging=false;
+  pctEl.textContent='0%'; pips();
+
   x.clearRect(0,0,W,H);
-  // the thing underneath
-  const [a,b]=PALETTE[level%PALETTE.length];
-  const g=x.createLinearGradient(0,0,W,H); g.addColorStop(0,a); g.addColorStop(1,b);
+  const g=x.createLinearGradient(0,0,W,H); g.addColorStop(0,S.bg[0]); g.addColorStop(1,S.bg[1]);
   x.fillStyle=g; x.fillRect(0,0,W,H);
-  const rare=level>0 && level%3===0;
-  if(rare){ x.fillStyle='rgba(255,255,255,.22)'; x.fillRect(0,0,W,H); }
-  x.fillStyle='rgba(0,0,0,.72)'; x.textAlign='center'; x.textBaseline='middle';
-  x.font='600 '+Math.round(H*0.16)+'px -apple-system,system-ui,sans-serif';
-  x.fillText(FACES[level%FACES.length],W/2,H*0.44);
-  x.font='500 '+Math.round(H*0.045)+'px -apple-system,system-ui,sans-serif';
-  x.fillStyle='rgba(0,0,0,.55)';
-  x.fillText(rare?RARE[level%RARE.length]:JOKES[level%JOKES.length],W/2,H*0.60);
-  // the film on top
+
+  // the sticker underneath: a rounded shape with the item's name
+  const cx=W/2, cy=H*0.46, r=Math.min(W,H)*0.26;
   x.save();
-  x.globalCompositeOperation='source-over';
-  const fg=x.createLinearGradient(0,0,W,H);
-  fg.addColorStop(0,'#2a2530'); fg.addColorStop(.5,'#3a3340'); fg.addColorStop(1,'#221e28');
-  x.fillStyle=fg; x.fillRect(0,0,W,H);
-  x.strokeStyle='rgba(255,255,255,.05)'; x.lineWidth=1;
-  for(let i=0;i<40;i++){const y=Math.random()*H;x.beginPath();x.moveTo(0,y);x.lineTo(W,y+Math.random()*8-4);x.stroke();}
+  x.translate(cx,cy);
+  x.fillStyle='rgba(255,255,255,.92)';
+  x.beginPath(); x.arc(0,0,r,0,7); x.fill();
+  x.fillStyle='rgba(0,0,0,.10)';
+  x.beginPath(); x.arc(r*0.22,r*0.24,r*0.86,0,7); x.fill();
   x.restore();
-  lvlEl.textContent='peel '+(level+1);
-  pctEl.textContent='0%';
+  x.fillStyle='rgba(20,14,26,.82)'; x.textAlign='center'; x.textBaseline='middle';
+  x.font='650 '+Math.round(H*0.052)+'px -apple-system,system-ui,sans-serif';
+  x.fillText(item, cx, cy+2);
+  x.font='500 '+Math.round(H*0.032)+'px -apple-system,system-ui,sans-serif';
+  x.fillStyle='rgba(20,14,26,.42)';
+  x.fillText(S.name, cx, cy+r*0.62);
+
+  // the film on top
+  const fg=x.createLinearGradient(0,0,W,H);
+  fg.addColorStop(0,'#332c3d'); fg.addColorStop(.5,'#443b4f'); fg.addColorStop(1,'#2a2433');
+  x.fillStyle=fg; x.fillRect(0,0,W,H);
+  x.strokeStyle='rgba(255,255,255,.045)'; x.lineWidth=1;
+  for(let i=0;i<44;i++){ const y=Math.random()*H; x.beginPath(); x.moveTo(0,y); x.lineTo(W,y+Math.random()*10-5); x.stroke(); }
+  x.strokeStyle='rgba(255,255,255,.07)';
+  x.beginPath(); x.roundRect(0.5,0.5,W-1,H-1,20); x.stroke();
 }
 
 function peelAt(px,py){
-  x.save();
-  x.globalCompositeOperation='destination-out';
-  const r=Math.max(18,H*0.055);
+  x.save(); x.globalCompositeOperation='destination-out';
+  const r=Math.max(20,H*0.058);
   const g=x.createRadialGradient(px,py,0,px,py,r);
-  g.addColorStop(0,'rgba(0,0,0,1)'); g.addColorStop(.72,'rgba(0,0,0,.95)'); g.addColorStop(1,'rgba(0,0,0,0)');
-  x.fillStyle=g; x.beginPath(); x.arc(px,py,r,0,7); x.fill();
-  x.restore();
+  g.addColorStop(0,'rgba(0,0,0,1)'); g.addColorStop(.7,'rgba(0,0,0,.96)'); g.addColorStop(1,'rgba(0,0,0,0)');
+  x.fillStyle=g; x.beginPath(); x.arc(px,py,r,0,7); x.fill(); x.restore();
 }
 
 function measure(){
-  const d=x.getImageData(0,0,c.width,c.height).data;
-  let clear=0,total=0;
-  for(let i=3;i<d.length;i+=4*97){ total++; if(d[i]<24) clear++; }
-  return Math.min(1, clear/total*1.35);
+  const d=x.getImageData(0,0,c.width,c.height).data; let cl=0,tot=0;
+  for(let i=3;i<d.length;i+=4*89){ tot++; if(d[i]<24) cl++; }
+  return Math.min(1, cl/tot*1.45);
 }
 
-// sound: a soft peel hiss, synthesized
 let actx=null;
+function ac(){ if(!actx){ try{ actx=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } return actx; }
 function hiss(){
-  if(!actx){ try{ actx=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return; } }
-  const t=actx.currentTime, dur=.09;
-  const n=actx.createBufferSource(), len=Math.floor(actx.sampleRate*dur);
-  const buf=actx.createBuffer(1,len,actx.sampleRate), d=buf.getChannelData(0);
-  for(let i=0;i<len;i++){ d[i]=(Math.random()*2-1)*Math.pow(1-i/len,2.2); }
-  n.buffer=buf;
-  const bp=actx.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=2600+Math.random()*900; bp.Q.value=.7;
-  const g=actx.createGain(); g.gain.value=.16;
-  n.connect(bp); bp.connect(g); g.connect(actx.destination); n.start(t);
+  const a=ac(); if(!a) return; const t=a.currentTime;
+  const n=a.createBufferSource(), len=Math.floor(a.sampleRate*.09);
+  const b=a.createBuffer(1,len,a.sampleRate), d=b.getChannelData(0);
+  for(let i=0;i<len;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/len,2.2);
+  n.buffer=b;
+  const f=a.createBiquadFilter(); f.type='bandpass'; f.frequency.value=2400+Math.random()*1000; f.Q.value=.7;
+  const g=a.createGain(); g.gain.value=.15;
+  n.connect(f); f.connect(g); g.connect(a.destination); n.start(t);
 }
-function chime(){
-  if(!actx) return;
-  const t=actx.currentTime;
-  [523.25,783.99].forEach((f,i)=>{
-    const o=actx.createOscillator(), g=actx.createGain();
+function chime(up){
+  const a=ac(); if(!a) return; const t=a.currentTime;
+  const notes=up?[523.25,659.25,783.99,1046.5]:[523.25,783.99];
+  notes.forEach((f,i)=>{
+    const o=a.createOscillator(), g=a.createGain();
     o.type='sine'; o.frequency.value=f;
-    g.gain.setValueAtTime(0,t+i*.07); g.gain.linearRampToValueAtTime(.12,t+i*.07+.01);
-    g.gain.exponentialRampToValueAtTime(.0001,t+i*.07+.5);
-    o.connect(g); g.connect(actx.destination); o.start(t+i*.07); o.stop(t+i*.07+.55);
+    const s=t+i*.075;
+    g.gain.setValueAtTime(0,s); g.gain.linearRampToValueAtTime(.12,s+.012);
+    g.gain.exponentialRampToValueAtTime(.0001,s+.5);
+    o.connect(g); g.connect(a.destination); o.start(s); o.stop(s+.55);
   });
 }
 
-function pos(e){
-  const r=c.getBoundingClientRect();
-  const p=e.touches?e.touches[0]:e;
-  return [p.clientX-r.left, p.clientY-r.top];
-}
-function down(e){ e.preventDefault(); dragging=true; lastP=pos(e); peelAt(lastP[0],lastP[1]); hiss(); }
+function pos(e){ const r=c.getBoundingClientRect(); const p=e.touches?e.touches[0]:e;
+  return [p.clientX-r.left,p.clientY-r.top]; }
+function down(e){ if(done) return; e.preventDefault(); dragging=true; lastP=pos(e); peelAt(lastP[0],lastP[1]); hiss(); }
 function move(e){
   if(!dragging||done) return; e.preventDefault();
   const [px,py]=pos(e);
   if(lastP){
     const d=Math.hypot(px-lastP[0],py-lastP[1]);
-    const steps=Math.max(1,Math.floor(d/(H*0.018)));
-    for(let i=1;i<=steps;i++){
-      const t=i/steps;
-      peelAt(lastP[0]+(px-lastP[0])*t, lastP[1]+(py-lastP[1])*t);
-    }
+    const steps=Math.max(1,Math.floor(d/(H*0.016)));
+    for(let i=1;i<=steps;i++){ const t=i/steps; peelAt(lastP[0]+(px-lastP[0])*t, lastP[1]+(py-lastP[1])*t); }
     if(d>6) hiss();
   }
   lastP=[px,py];
-  const p=measure(); revealed=Math.max(revealed,p);
+  revealed=Math.max(revealed, measure());
   pctEl.textContent=Math.round(revealed*100)+'%';
-  if(revealed>0.62 && !done) finish();
+  if(revealed>0.60 && !done) finish();
 }
 function up(){ dragging=false; lastP=null; }
 
 function finish(){
-  done=true; chime();
-  const p=measure(); revealed=Math.max(revealed,p);
+  done=true; revealed=Math.max(revealed,measure());
   pctEl.textContent=Math.round(revealed*100)+'%';
-  const rare=(level>0 && level%3===0);
-  msgEl.textContent=rare? 'rare. next one is better.' : 'clean.';
-  msgEl.classList.add('on');
-  setTimeout(()=>{ msgEl.classList.remove('on'); level++; newLevel(); }, 900);
+  if(!found.includes(item)) found.push(item);
+  pips();
+  if(found.length>=6){
+    chime(true);
+    totalSets++; save();
+    setTimeout(()=>{
+      bTitle.textContent='Set complete';
+      bSub.textContent='Six out of six. '+totalSets+' set'+(totalSets===1?'':'s')+' done.';
+      bBtn.textContent='Next set';
+      banner.classList.add('on');
+    }, 480);
+  } else {
+    chime(false);
+    msgEl.textContent=item+' · '+found.length+'/6';
+    msgEl.classList.add('on');
+    setTimeout(()=>{ msgEl.classList.remove('on'); newCard(); }, 620);
+  }
 }
 
+bBtn.addEventListener('click', ()=>{ banner.classList.remove('on'); setIdx++; found=[]; newCard(); });
 c.addEventListener('pointerdown',down);
 c.addEventListener('pointermove',move);
 window.addEventListener('pointerup',up);
