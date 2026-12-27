@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Multi Launch</title>
+<style>
+  :root{--bg:#0e0c11;--ink:#efe9fb;--dim:#8d86a0;--acc:#ffcf5c;--card:#171420;--line:#262034}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100%;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    display:flex;align-items:center;justify-content:center;padding:24px}
+  main{width:100%;max-width:520px;background:var(--card);border-radius:20px;padding:28px 26px;
+    box-shadow:0 20px 60px rgba(0,0,0,.55)}
+  h1{margin:0 0 6px;font-size:13px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim);font-weight:600}
+  .sub{margin:0 0 22px;font-size:20px;line-height:1.35;font-weight:600}
+  .btn{display:block;text-align:center;text-decoration:none;background:var(--acc);color:#1a1408;
+    font-weight:700;font-size:15px;padding:14px 20px;border-radius:999px}
+  .meta{margin:10px 0 26px;text-align:center;font-size:12px;color:var(--dim)}
+  ol{margin:0;padding-left:20px;font-size:15px;line-height:1.55}
+  li{margin-bottom:12px}
+  b{font-weight:650}
+  code{background:#221d2e;border-radius:5px;padding:1px 5px;font-size:13px;color:#d9d2ee}
+  .panel{margin:20px 0 0;padding:14px 16px;border:1px solid var(--line);border-radius:12px;font-size:14px;line-height:1.5;color:var(--dim)}
+  .note{margin:18px 0 0;padding-top:18px;border-top:1px solid var(--line);font-size:13px;
+    line-height:1.5;color:var(--dim)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Multi Launch</h1>
+  <p class="sub">Opens several browser windows at once, each with its own profile and its own logins.</p>
+  <a class="btn" href="../multi-launch.zip" download>Download multi-launch.zip</a>
+  <p class="meta">4.5 KB zip: server.js, ui.html, run.bat, run.sh</p>
+  <ol>
+    <li><b>Install Node.js once</b> from nodejs.org. You only do this the first time.</li>
+    <li><b>Unzip</b> the download anywhere you like.</li>
+    <li><b>Double-click run.bat</b> on Windows, or <code>./run.sh</code> on Mac and Linux.</li>
+  </ol>
+  <p class="panel">That opens a control panel at <code>127.0.0.1:7777</code>: type the site, pick how many windows, choose Chrome, Brave or Edge, and press launch. It lists the profiles it has and marks the ones already in use.</p>
+  <p class="note">It only opens separate browser profiles. It does not create accounts, fill in forms or hide anything.</p>
+</main>
+</body>
+</html>
